@@ -1,0 +1,24 @@
+# secrets
+.env
+.env.*
+deploy.env
+!.env.example
+secrets/
+*.pem
+*service-account*.json
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

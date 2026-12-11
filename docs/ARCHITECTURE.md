@@ -81,6 +81,8 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 | `GET /` dashboard | HR (secondary view) | Google sign-in (IAP or OAuth) | Every joiner, every step, late items |
 | `GET /healthz` | Cloud Run | none | Liveness |
 | `/api/joiners` (+ `/{id}/tasks/{code}`, `/outcome`, `/session`, `/people`) | Dashboard | Google sign-in (step 5) | Joiners, task status, answers, session times; `manager_id`, `mentor_id` ... assign people; `/people` lists who fills each role and what is `missing` |
+| `POST /api/joiners/{id}/background-check` | Dashboard (Ongrid later) | Google sign-in (step 5) | `{report_file_id, summary, concerns}` for ONB-003: kept on the task; `concerns: true` records `concern_found` (alerts Shweta and Niranjan); ONB-002 is marked done |
+| `GET /api/joiners/{id}/actions` | Dashboard | Google sign-in (step 5) | Every agent action of the joiner: `due` / `scheduled` / `waiting` (with the reason, e.g. `missing link_handbook`, `waiting for ONB-005`) / `ran` / `missed` / `done` |
 | `/api/people` | Dashboard | Google sign-in (step 5) | Staff: name, email, Chat ID, fixed roles (`pratishtha`, `akash` ...). Chat ID set = messages by Chat |
 
 ### 2.2 Service 2: `onboarding-agent` (Google ADK + Gemini on Vertex)
@@ -122,16 +124,15 @@ named after the row and time, so a second enqueue is rejected too.
 - Answers come from `PUT /api/joiners/{id}/tasks/{code}/outcome` (one of the task's `outcomes`) and
   session times from `PUT .../session`; the next sweep sends their alerts and reminders.
 
-**C. Exact times (Cloud Tasks → `/tasks/run/{joiner}/{code}?at=`, `messaging/steps.py`):** the
+**C. Exact times (Cloud Tasks → `/tasks/run/{joiner}/{code}?at=`, `messaging/actions.py`):** the
 sweep books a Cloud Task for each fixed-time step (tasks with a `time`: ONB-016 welcome 08:00, ONB-017
 laptop check 09:30, ONB-038 checklist 16:00) up to 36 hours ahead, and runs a step itself if its
 time has passed (a lost Cloud Task). Each run:
 1. Does nothing if the step no longer matches (joiner not active, task done, or `at` is no longer
    the planned time because the joining date moved), and runs once (`job_runs` row).
 2. More than 2 hours late it is recorded as `missed` and not sent.
-3. `agent_does_it`: queue the message to the joiner; a task waiting for an answer (`outcomes`) becomes
-   `in_progress`, any other `completed`. `agent_prepares_person_approves`: the joiner's message is a
-   draft in `approvals`, the approver gets a review message, the task is `waiting_for_approval`.
+3. Runs the task's `actions` like the sweep does (flow H): ONB-016 sends the welcome and completes,
+   ONB-017 asks yes / no, ONB-038 is a draft for Pratishtha to approve first.
 
 Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only while
 `FIXED_TIME_EXEMPT=true` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
@@ -165,6 +166,27 @@ and gives it a new Cloud Task, as a safety net.
 `IN_SCOPE` with a known intent, the matching action runs (for example "laptop arrived = yes" closes
 ONB-017). Otherwise the joiner gets the fixed text and HR is told if needed.
 
+**H. Agent actions (`config/tasks.yaml` `actions`, `messaging/actions.py`, run by the sweep):** each
+task the agent does has a list of actions. Kinds: `message`, `question` (answer buttons in Chat),
+`collect` (HR fills joiner fields), `draft` (approval first; `sign: true` then waits for Signed),
+`calendar` (asks the owner for a time, or uses `default_time`, then books the invite),
+`chat_post` (an approved draft into a space), `chat_spaces` (adds the joiner to company spaces;
+`only: vts / wfo`), `chat_space` (creates one), `sheet_row`, `directory`, `drive_save`.
+1. Timing: the task's due date minus `lead_days`, at `REMINDER_TIME` (or the task's `time`);
+   undated tasks use `doj_offset`. An action waits while a `depends_on` task is open.
+2. Texts are in `config/messages.yaml` (templates and HR's links). A placeholder with no value
+   (`{link_handbook}` empty, no buddy assigned, no birth date) makes the action **wait and say
+   why** (`GET /api/joiners/{id}/actions`); nothing is sent with a hole in it.
+3. Each action runs once (`job_runs` key `act|j<id>|<code>|<index>|<phase>`); what it writes goes to
+   the outbox like any message, so quiet hours, shadow mode and the pilot list apply to all of it.
+4. A task is finished by its `done_when`: `sent` (every action ran), `answer` (one of
+   `done_outcomes`), `fields` (the collected fields are filled), `approved`, `signed` or `done`
+   (the person presses Done). `on_approve_set: {is_senior: true}` sets a joiner flag from a decision.
+5. Writes (`clients/workspace.py`) are all safe to repeat: Calendar events have our own id (409 →
+   update), Chat memberships 409 = already in, Sheets rows are matched by email / emp code and
+   updated or appended (columns found by header text), Drive copies only if the name is not in the
+   folder, Directory updates return the user id, kept as the joiner's Chat id.
+
 **G. HRMS:** ONB-052 (HRMS account), ONB-054 (goals / Balanced Scorecard) and ONB-062 (probation)
 call new HRMS routes `/internal/onboarding/*` with their own key from Secret Manager. Employee
 creation **reuses the HR agent's existing endpoints**; nothing is duplicated.
@@ -174,14 +196,15 @@ creation **reuses the HR agent's existing endpoints**; nothing is duplicated.
 ## 3. Data model (Cloud SQL, PostgreSQL)
 
 ```
-people          id, name, email, chat_user_id, roles[]
+people          id, name, email, phone, chat_user_id, roles[]
 joiners         id, name, emp_code, offer_accepted_on, doj, work_mode,
                 is_vts, is_fresher, is_senior (nullable), is_finance_hr,
                 manager_id, mentor_id, domain_owner_id, recruiter_id,
-                hr_buddy_id, work_buddy_id, laptop_type, seat, pilot (bool), status
+                hr_buddy_id, work_buddy_id, laptop_type, seat, delivery_address,
+                birth_date, chat_user_id UNIQUE, pilot (bool), status
 task_instances  id, joiner_id, task_code, catalog_version, applicable, due_on,
                 status, completed_at, completed_by, approval_status,
-                outcome, outcome_at, session_at
+                outcome, outcome_at, session_at, data JSONB (e.g. the report id)
                 UNIQUE (joiner_id, task_code)
 approvals       id, task_instance_id, approver_id, kind, draft JSONB, card_message_id,
                 decision, decided_by, decided_at
@@ -251,6 +274,7 @@ onboarding-agent/                     # one repo, two services
 ├── deploy.env.example                # copy to deploy.env (git-ignored)
 ├── config/
 │   ├── tasks.yaml                    # task catalog: owner, timing, actions, allowed intents
+│   ├── messages.yaml                 # action texts and HR's links (handbook, forms ...)
 │   ├── rules.yaml                    # escalation, quiet hours, cap, report times
 │   └── holidays.yaml
 ├── orchestrator/                     # service 1

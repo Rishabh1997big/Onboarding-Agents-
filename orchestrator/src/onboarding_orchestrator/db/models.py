@@ -76,6 +76,7 @@ class Person(Base):
     name: Mapped[str] = mapped_column(Text)
     email: Mapped[str] = mapped_column(Text, unique=True)
     chat_user_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    phone: Mapped[str | None] = mapped_column(Text)  # shared with joiners (buddy intro)
     roles: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     created_at: Mapped[datetime] = _now()
 
@@ -118,6 +119,10 @@ class Joiner(Base):
 
     laptop_type: Mapped[str | None] = mapped_column(Text)
     seat: Mapped[str | None] = mapped_column(Text)
+    delivery_address: Mapped[str | None] = mapped_column(Text)  # laptop and welcome kit
+    birth_date: Mapped[date | None] = mapped_column(Date)  # birthday sheet (ONB-036)
+    # users/<id> once the joiner has a Workspace account; then they get Chat with buttons
+    chat_user_id: Mapped[str | None] = mapped_column(Text, unique=True)
     pilot: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     status: Mapped[JoinerStatus] = mapped_column(
         _enum(JoinerStatus, "joiner_status"), server_default=JoinerStatus.ACTIVE.value
@@ -165,6 +170,8 @@ class TaskInstance(Base):
     outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Start of the calendar session the task books; session reminders count back from it.
     session_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What a task carries for later steps, e.g. the background-check report file id.
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'"))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -211,8 +218,14 @@ OUTBOX_DONE = frozenset(
 
 class Channel(StrEnum):
     EMAIL = "email"
-    CHAT = "chat"
-    CALENDAR = "calendar"
+    CHAT = "chat"  # a DM with a person (users/...) or a post in a space (spaces/...)
+    CALENDAR = "calendar"  # an invite
+    # Writes to Google systems go through the outbox too: once-only, shadow mode, retries.
+    CHAT_MEMBER = "chat_member"  # add someone to a Chat space
+    CHAT_SPACE = "chat_space"  # create a Chat space
+    SHEET = "sheet"  # add a row to a Google Sheet
+    DIRECTORY = "directory"  # update a user in the Admin console
+    DRIVE = "drive"  # save a file in a Drive folder
 
 
 class Audience(StrEnum):

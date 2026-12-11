@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from ..clients import TaskQueue, get_task_queue
-from ..db import Approval, TaskInstance, get_db
+from ..db import Approval, Joiner, TaskInstance, get_db
 from ..engine import TaskStatus
 from ..joiners import service as joiners
 from ..joiners.api import get_planner
@@ -28,7 +28,7 @@ from ..messaging.reminders import schedule_queued
 from ..security import require_router_oidc
 from ..settings import Settings, get_settings
 from . import cards
-from .service import Actor, decide, find_person, pending
+from .service import Actor, decide, find_person, may_act, pending
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["approvals"])
@@ -64,11 +64,14 @@ def decide_api(
     approval_id: int,
     body: DecisionIn,
     s: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
     planner: Planner = Depends(get_planner),
     queue: TaskQueue = Depends(get_task_queue),
     now: datetime = Depends(get_now),
 ) -> dict[str, Any]:
-    d = decide(s, approval_id, body.decision, Actor("api", check_role=False), planner, now)
+    d = decide(
+        s, approval_id, body.decision, Actor("api", check_role=False), planner, now, settings
+    )
     if d.outcome == "not_found":
         raise HTTPException(status.HTTP_404_NOT_FOUND, d.message)
     if d.outcome == "inactive":
@@ -121,8 +124,10 @@ def handle_click(
     if not actor.email and not actor.chat_user:
         return "Couldn't verify who clicked", [], []
 
-    if fn in cards.DECISIONS:
-        d = decide(s, _int(params.get("approval")), cards.DECISIONS[fn], actor, planner, now)
+    if fn in cards.DECISIONS and params.get("approval"):
+        d = decide(
+            s, _int(params.get("approval")), cards.DECISIONS[fn], actor, planner, now, settings
+        )
         if d.outcome == "not_allowed":
             s.rollback()
         return d.message, [], d.outbox_ids
@@ -136,26 +141,46 @@ def handle_click(
 
 
 def _task_click(s, fn, params, actor: Actor, planner: Planner):
-    """ob_yes / ob_no / ob_match / ob_mismatch record an answer; ob_done completes a task."""
-    person = find_person(s, actor)
-    if person is None:
-        return "Only BigStep staff on the onboarding list can answer this", [], []
+    """An answer button (ob_yes ... with the answer in `answer`) records the task's
+    answer; ob_done completes it (Done, or Signed for a document). Allowed: staff
+    holding one of the task's roles, HR (HR_ROLES), and the joiner for their own task."""
     inst = s.get(TaskInstance, _int(params.get("task")))
     if inst is None:
         return "This task no longer exists", [], []
-    who = f"chat:{person.email}"
+    j = s.get(Joiner, inst.joiner_id)
+    task = planner.catalog.get(inst.task_code)
+    roles = _task_roles(task)
+    person = find_person(s, actor)
+    is_joiner = "new_joiner" in roles and (
+        (actor.chat_user and actor.chat_user == j.chat_user_id)
+        or (actor.email and actor.email == (j.work_email or "").lower())
+    )
+    if not is_joiner and not may_act(s, person, j, roles | HR_ROLES):
+        return "Only BigStep staff on this task, HR or the joiner can answer it", [], []
+    name = j.name if is_joiner else person.name
+    who = f"chat:{actor.email or actor.chat_user}"
     try:
         if fn == cards.DONE:
             joiners.set_task_status(
                 s, inst.joiner_id, inst.task_code, TaskStatus.COMPLETED, None, who
             )
-            return f"{inst.task_code} marked done by {person.name}", [], []
-        answer = cards.ANSWERS[fn]
+            return f"{inst.task_code} marked done by {name}", [], []
+        answer = params.get("answer") or cards.ANSWERS.get(fn) or cards.DECISIONS.get(fn)
         joiners.set_task_outcome(s, inst.joiner_id, inst.task_code, answer, planner, who)
     except (NotFound, Invalid) as e:
         s.rollback()
         return str(e), [], []
-    return f"Answer recorded: {answer}", [("By", person.name), ("Task", inst.task_code)], []
+    return f"Answer recorded: {answer}", [("By", name), ("Task", inst.task_code)], []
+
+
+HR_ROLES = frozenset({"pratishtha", "shweta"})  # may answer or close any task
+
+
+def _task_roles(task) -> set[str]:
+    roles = {task.owner, *task.to, *task.approver}
+    for a in task.actions:
+        roles |= set(a.to)
+    return roles
 
 
 def _int(v: Any) -> int:

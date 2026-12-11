@@ -19,6 +19,9 @@ Email = Annotated[
 ]
 
 
+ChatUser = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^users/[0-9]+$")]
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -39,6 +42,12 @@ class JoinerCreate(_Strict):
     is_finance_hr: bool = False
     laptop_type: Text | None = None
     seat: Text | None = None
+    delivery_address: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+        | None
+    ) = None
+    birth_date: date | None = None
+    chat_user_id: ChatUser | None = None  # users/<id>; set by the Admin console step
     pilot: bool = False
     # Who looks after this joiner: ids from /api/people (null = not assigned yet).
     manager_id: int | None = None
@@ -84,6 +93,12 @@ class JoinerUpdate(_Strict):
     is_finance_hr: bool | None = None
     laptop_type: Text | None = None
     seat: Text | None = None
+    delivery_address: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+        | None
+    ) = None
+    birth_date: date | None = None
+    chat_user_id: ChatUser | None = None
     pilot: bool | None = None
     status: JoinerStatus | None = None
     # Who looks after this joiner: ids from /api/people (null = not assigned yet).
@@ -113,6 +128,18 @@ class TaskStatusUpdate(_Strict):
 
 class TaskOutcomeUpdate(_Strict):
     outcome: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class BackgroundCheckResult(_Strict):
+    """Ongrid's result for ONB-003 (entered by HR until Ongrid is connected)."""
+
+    report_file_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_-]{10,200}$")
+    ] = Field(description="Google Drive file id of the report")
+    summary: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ] = Field(description="Short summary of the result and any concerns")
+    concerns: bool = Field(False, description="True alerts Shweta and Niranjan at once")
 
 
 class TaskSessionUpdate(_Strict):

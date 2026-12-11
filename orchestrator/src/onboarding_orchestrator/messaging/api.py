@@ -7,7 +7,7 @@ POST /jobs/sweep                  Cloud Scheduler, every few minutes: queues the
     reminders and alerts that are due now (messaging/reminders.py) and books the
     fixed-time steps.
 POST /tasks/run/{joiner_id}/{code}?at=<epoch>  Cloud Tasks, at a fixed-time step's
-    time (8:00 welcome ...; messaging/steps.py). 503 only if called early.
+    time (8:00 welcome ...; messaging/actions.py). 503 only if called early.
 """
 
 from __future__ import annotations
@@ -24,9 +24,9 @@ from ..joiners.api import get_planner
 from ..joiners.service import Planner
 from ..security import require_oidc
 from ..settings import Settings, get_settings
+from .actions import run_step
 from .dispatcher import dispatch, get_now
 from .reminders import run_sweep, schedule_queued
-from .steps import run_step
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(require_oidc)])
 
@@ -62,7 +62,8 @@ def sweep(
         "queued": len(r.queued),
         "rescheduled": len(r.rescheduled),
         "steps_scheduled": len(r.steps_scheduled),
-        "steps_run": r.steps_run,
+        "actions_run": r.steps_run,
+        "waiting": r.waiting,
         "unresolved": r.unresolved,
     }
 

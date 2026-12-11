@@ -162,6 +162,8 @@ def _send(s: Session, row: Outbox, *, settings: Settings, sender: Sender, now: d
     row.last_error = None
     if row.channel == Channel.CHAT and row.payload.get("cards") and provider_id:
         _remember_card(s, row.payload.get("approval_id"), provider_id)
+    if row.channel == Channel.DIRECTORY and provider_id:
+        _remember_chat_user(s, row.joiner_id, provider_id)
     _log_message(s, row, now, shadow=False)
     audit(s, ACTOR, "outbox", row.id, "sent", {"provider_id": provider_id})
     s.commit()
@@ -205,6 +207,13 @@ def _remember_card(s: Session, approval_id: int | None, message_name: str) -> No
     a = s.get(Approval, approval_id) if approval_id else None
     if a is not None and a.card_message_id is None:
         a.card_message_id = message_name
+
+
+def _remember_chat_user(s: Session, joiner_id: int | None, user_id: str) -> None:
+    """The Directory id is the joiner's Chat id: from now on they get Chat (from DOJ)."""
+    j = s.get(Joiner, joiner_id) if joiner_id else None
+    if j is not None and j.chat_user_id is None and user_id.isdigit():
+        j.chat_user_id = f"users/{user_id}"
 
 
 def _sent_today(s: Session, joiner_id: int, now: datetime, shadow: bool) -> int:

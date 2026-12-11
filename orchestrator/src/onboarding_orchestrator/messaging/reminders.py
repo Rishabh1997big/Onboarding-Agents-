@@ -17,13 +17,13 @@ shadow mode and the pilot list.
 Rules:
 - Day-based reminders are queued on their day from REMINDER_TIME (10:00 IST),
   so nobody gets one at 1 AM; a day the sweep never ran is not caught up.
-- "Days after sent" and "every N days" count from the due date: the agent's
-  first message goes out on the due date. If such a day falls on a weekend or
-  holiday it moves to the next working day; "days before joining" moves to the
-  working day before, like due dates.
+- "Days after sent" and "every N days" count from the agent's first message: the
+  due date, or lead_days before it when the task's first action starts early. If
+  such a day falls on a weekend or holiday it moves to the next working day; "days
+  before joining" moves to the working day before, like due dates.
 - On the due date the owner is not reminded for ``agent_does_it`` tasks (the agent
   does those itself) nor for fixed-time steps (the step itself goes that day, see
-  steps.py). The late steps still go.
+  actions.py). The late steps still go.
 - Session reminders need the task's ``session_at`` (set when the invite is booked).
 - An answer (``on_outcome``) alert goes even if the task is then marked done; one
   with ``after_minutes`` only if the answer is unchanged and the task still open.
@@ -48,10 +48,10 @@ from ..db import Audience, Joiner, JoinerStatus, Outbox, TaskInstance
 from ..engine import TaskStatus, WorkCalendar
 from ..joiners.service import Planner, audit
 from ..settings import Settings
+from .actions import sweep_actions
 from .outbox import dispatch_path, due_pending, enqueue, schedule, task_name
 from .policy import IST
 from .recipients import recipients
-from .steps import sweep_steps
 
 ACTOR = "sweep"
 STALE_AFTER = timedelta(minutes=10)
@@ -125,7 +125,7 @@ def reminders_due(
                 and s - timedelta(minutes=f.minutes_before_session) <= now < s
             ):
                 r = Reminder(kind, s.isoformat(), roles, f.severity, {"session_at": s})
-        elif is_open and day_open and _day_matches(f, today, due, doj, cal):
+        elif is_open and day_open and _day_matches(f, today, due, doj, cal, _lead(task)):
             r = Reminder(kind, today.isoformat(), roles, f.severity, {"due_on": due})
         if r is not None:
             out.append(r)
@@ -149,19 +149,25 @@ def _on_outcome(f: FollowUp, v: TaskView, now: datetime, is_open: bool, kind, ro
     return Reminder(kind, v.outcome_at.isoformat(), roles, f.severity, {"outcome": v.outcome})
 
 
-def _day_matches(f: FollowUp, today: date, due: date | None, doj: date, cal) -> bool:
+def _lead(task: Task) -> int:
+    """Days before the due date the agent's first message goes (its first action)."""
+    return task.actions[0].lead_days if task.actions else 0
+
+
+def _day_matches(f: FollowUp, today: date, due: date | None, doj: date, cal, lead: int = 0) -> bool:
     if f.days_before_doj is not None:
         return any(cal.on_or_before(doj - timedelta(days=n)) == today for n in f.days_before_doj)
     if due is None:
-        return False  # counted from the first message, which goes on the due date
+        return False  # counted from the first message, which needs a date
     if f.on_due:
         return today == due
+    sent = cal.on_or_before(due - timedelta(days=lead)) if lead else due
     if f.days_after_sent is not None:
-        return any(cal.on_or_after(due + timedelta(days=n)) == today for n in f.days_after_sent)
+        return any(cal.on_or_after(sent + timedelta(days=n)) == today for n in f.days_after_sent)
     if f.every_days is not None:
-        last = (today - due).days // f.every_days + 1
+        last = (today - sent).days // f.every_days + 1
         return any(
-            cal.on_or_after(due + timedelta(days=k * f.every_days)) == today
+            cal.on_or_after(sent + timedelta(days=k * f.every_days)) == today
             for k in range(1, last + 1)
         )
     return False
@@ -177,7 +183,8 @@ class PlanResult:
     disabled: bool = False
     rescheduled: list[int] = field(default_factory=list)  # lost Cloud Tasks re-made
     steps_scheduled: list[str] = field(default_factory=list)  # fixed-time steps booked
-    steps_run: dict[str, str] = field(default_factory=dict)  # run by the sweep (late)
+    steps_run: dict[str, str] = field(default_factory=dict)  # actions run: "j1 ONB-004" -> ran
+    waiting: dict[str, list[str]] = field(default_factory=dict)  # actions held up, and why
 
 
 def plan_reminders(
@@ -279,8 +286,9 @@ def run_sweep(
     s.commit()
     schedule_queued(s, queue, result.queued)
     if not result.disabled:
-        steps = sweep_steps(s, planner, settings, queue, now)
+        steps = sweep_actions(s, planner, settings, queue, now)
         result.steps_scheduled, result.steps_run = steps.scheduled, steps.ran
+        result.waiting = steps.waiting
         schedule_queued(s, queue, steps.outbox_ids)
         result.queued += steps.outbox_ids
         result.rescheduled = reschedule_stale(s, queue, now)

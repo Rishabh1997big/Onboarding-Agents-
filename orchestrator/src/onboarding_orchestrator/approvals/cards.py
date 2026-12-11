@@ -63,6 +63,82 @@ def review_card(
     ]
 
 
+# An answer's button: the router knows only these fn names, so other answers ride on
+# ob_yes / ob_no with the real answer in the `answer` parameter (e.g. happy / unhappy).
+ANSWER_FN = {
+    "yes": YES,
+    "no": NO,
+    "match": MATCH,
+    "mismatch": MISMATCH,
+    "approve": APPROVE,
+    "hold": HOLD,
+    "reject": REJECT,
+}
+
+
+def answer_fn(answer: str, index: int) -> str:
+    return ANSWER_FN.get(answer, YES if index == 0 else NO)
+
+
+def question_card(
+    task_instance_id: int,
+    *,
+    card_id: str,
+    title: str,
+    text: str,
+    answers: list[str],
+    router_url: str,
+    app_id: str,
+) -> list[dict[str, Any]]:
+    """A message with one button per answer; a click records the answer on the task."""
+    buttons = [
+        button(
+            a.replace("_", " ").capitalize(),
+            answer_fn(a, i),
+            router_url,
+            app_id,
+            task=task_instance_id,
+            answer=a,
+        )
+        for i, a in enumerate(answers)
+    ]
+    return _text_card(card_id, title, text, buttons)
+
+
+def done_button_card(
+    task_instance_id: int,
+    *,
+    card_id: str,
+    title: str,
+    text: str,
+    label: str,
+    router_url: str,
+    app_id: str,
+) -> list[dict[str, Any]]:
+    """A message with one Done (or Signed) button that completes the task."""
+    b = button(label, DONE, router_url, app_id, task=task_instance_id)
+    return _text_card(card_id, title, text, [b])
+
+
+def _text_card(card_id: str, title: str, text: str, buttons: list[dict]) -> list[dict[str, Any]]:
+    return [
+        {
+            "cardId": card_id,
+            "card": {
+                "header": {"title": title},
+                "sections": [
+                    {
+                        "widgets": [
+                            {"textParagraph": {"text": text.replace("\n", "<br>")}},
+                            {"buttonList": {"buttons": buttons}},
+                        ]
+                    }
+                ],
+            },
+        }
+    ]
+
+
 def done_card(title: str, rows: list[tuple[str, str]] = ()) -> list[dict[str, Any]]:
     widgets = [{"decoratedText": {"topLabel": k, "text": v}} for k, v in rows if v]
     card: dict[str, Any] = {"header": {"title": title}}

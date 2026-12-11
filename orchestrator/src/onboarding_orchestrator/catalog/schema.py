@@ -114,6 +114,67 @@ class Batch(StrEnum):
     MONTH_JOINERS = "month_joiners"  # one shared invite for all joiners of the month
 
 
+class ActionKind(StrEnum):
+    """What the agent itself does for a task (see `actions` in tasks.yaml)."""
+
+    MESSAGE = "message"  # send a template to people
+    QUESTION = "question"  # a message with answer buttons (the task's outcomes)
+    DRAFT = "draft"  # approvers approve a draft; then it goes out (and may need signing)
+    COLLECT = "collect"  # ask HR for joiner details; done when they are filled in
+    CALENDAR = "calendar"  # invite once a session time is known (asks the owner for one)
+    CHAT_POST = "chat_post"  # post an approved draft in a Chat space
+    CHAT_SPACES = "chat_spaces"  # add the joiner to company Chat spaces
+    CHAT_SPACE = "chat_space"  # create a Chat space with the joiner
+    SHEET_ROW = "sheet_row"  # add the joiner's row to a Google Sheet
+    DIRECTORY = "directory"  # update title, department and manager in the Admin console
+    DRIVE_SAVE = "drive_save"  # save a file in a Drive folder under a standard name
+
+
+class DoneWhen(StrEnum):
+    """When the agent marks the task done."""
+
+    SENT = "sent"  # its actions are queued
+    ANSWER = "answer"  # it got one of done_outcomes
+    DONE = "done"  # a person presses Done (Chat) or HR marks it
+    FIELDS = "fields"  # the collect action's joiner fields are filled in
+    APPROVED = "approved"  # the draft is approved
+    SIGNED = "signed"  # the approved document is signed (the signer presses Signed)
+
+
+# Joiner details an action may need (collect) or read; see db.models.Joiner.
+JOINER_FIELDS = frozenset(
+    {
+        "manager_id",
+        "mentor_id",
+        "domain_owner_id",
+        "recruiter_id",
+        "hr_buddy_id",
+        "work_buddy_id",
+        "laptop_type",
+        "seat",
+        "delivery_address",
+        "work_email",
+        "emp_code",
+        "designation",
+        "department",
+        "birth_date",
+        "chat_user_id",
+    }
+)
+SHEETS = frozenset({"resource_management", "anniversary", "birthday", "order"})
+SPACES = frozenset(
+    {
+        "team_official",
+        "cheer_up_souls",
+        "ai_updates",
+        "recognitions",
+        "celebration",
+        "vts_team",
+        "office_crew",
+    }
+)
+
+
 class ReadinessItem(StrEnum):
     LAPTOP_DISPATCHED = "laptop_dispatched"
     EMAIL_FORMS_DOCUMENTS = "email_forms_documents"
@@ -205,6 +266,82 @@ class FollowUp(_Strict):
         return self
 
 
+class SpaceRef(_Strict):
+    key: str
+    only: AppliesTo | None = None  # vts / wfo: only for those joiners
+
+    @field_validator("key")
+    @classmethod
+    def _known(cls, v: str) -> str:
+        if v not in SPACES:
+            raise ValueError(f"unknown space {v!r}; known: {sorted(SPACES)}")
+        return v
+
+
+class Action(_Strict):
+    """One thing the agent does for a task. Text comes from config/messages.yaml
+    (key `template`, default the task code); a {placeholder} with no value makes
+    the action wait and report what is missing instead of sending."""
+
+    kind: ActionKind
+    template: str | None = None
+    to: tuple[str, ...] = ()  # roles; default: the people in the task's `to`
+    cc: tuple[str, ...] = ()  # default: the task's `cc`
+    lead_days: int = Field(default=0, ge=0)  # act this many days before the due date
+    doj_offset: int | None = None  # undated task: act on the joining date + this many days
+    answers: tuple[str, ...] = ()  # question: the buttons; default: the task's outcomes
+    ignore_deps: bool = False  # run even while depends_on tasks are open (timed steps always)
+    skip_if_done: str | None = None  # not needed (task done) once this other task is done
+    needs: tuple[str, ...] = ()  # extra values that must be known (e.g. birth_date)
+    fields: tuple[str, ...] = ()  # collect: joiner fields HR fills in
+    sign: bool = False  # draft: the recipient signs after approval
+    on_approve_set: dict[str, bool] = Field(default_factory=dict)  # draft: joiner flags
+    on_reject_set: dict[str, bool] = Field(default_factory=dict)
+    sheet: str | None = None  # sheet_row
+    space: str | None = None  # chat_post
+    from_draft: str | None = None  # chat_post: the task whose approved draft is posted
+    spaces: tuple[SpaceRef, ...] = ()  # chat_spaces
+    source: str | None = None  # drive_save: the task whose data holds the file
+    attendees: tuple[str, ...] = ()  # calendar; default: the task's `to`
+    duration_minutes: int = Field(default=60, ge=5)
+    default_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    basis: Basis = Basis.PDF
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        k = self.kind
+        for name, roles in (("to", self.to), ("cc", self.cc), ("attendees", self.attendees)):
+            unknown = set(roles) - PERSON_ROLES
+            if unknown:
+                raise ValueError(f"unknown action {name}: {sorted(unknown)}")
+        bad = set(self.fields) - JOINER_FIELDS
+        if bad:
+            raise ValueError(f"unknown joiner fields: {sorted(bad)}")
+        if (k == ActionKind.COLLECT) != bool(self.fields):
+            raise ValueError("fields is required for, and only for, collect")
+        if (k == ActionKind.SHEET_ROW) != (self.sheet is not None):
+            raise ValueError("sheet is required for, and only for, sheet_row")
+        if self.sheet is not None and self.sheet not in SHEETS:
+            raise ValueError(f"unknown sheet {self.sheet!r}; known: {sorted(SHEETS)}")
+        if (k == ActionKind.CHAT_POST) != (self.space is not None and self.from_draft is not None):
+            raise ValueError("chat_post needs space and from_draft (and only it has them)")
+        if self.space is not None and self.space not in SPACES:
+            raise ValueError(f"unknown space {self.space!r}")
+        if (k == ActionKind.CHAT_SPACES) != bool(self.spaces):
+            raise ValueError("spaces is required for, and only for, chat_spaces")
+        if (k == ActionKind.DRIVE_SAVE) != (self.source is not None):
+            raise ValueError("source is required for, and only for, drive_save")
+        if (self.sign or self.on_approve_set or self.on_reject_set) and k != ActionKind.DRAFT:
+            raise ValueError("sign / on_approve_set / on_reject_set only go with draft")
+        for flags in (self.on_approve_set, self.on_reject_set):
+            if set(flags) - {"is_senior"}:
+                raise ValueError("only is_senior can be set from an approval")
+        if self.default_time is not None and k != ActionKind.CALENDAR:
+            raise ValueError("default_time only goes with calendar")
+        return self
+
+
 class Ladder(_Strict):
     """RULE-02, the standard escalation for every dated task that is not done."""
 
@@ -261,12 +398,30 @@ class Task(_Strict):
     batch: Batch | None = None
     serious_problem: str | None = None
     readiness_item: ReadinessItem | None = None
+    actions: tuple[Action, ...] = ()  # what the agent does; empty = reminders only
+    done_when: DoneWhen | None = None  # default from the first action's kind
+    done_outcomes: tuple[str, ...] = ()  # done_when answer: these answers finish it
     placeholder: bool = False
     notes: str | None = None
 
     @property
     def needs_approval(self) -> bool:
         return bool(self.approver)
+
+    @property
+    def finish(self) -> DoneWhen | None:
+        """When the agent marks it done: done_when, else from the first action."""
+        if self.done_when is not None or not self.actions:
+            return self.done_when
+        return {
+            ActionKind.QUESTION: DoneWhen.ANSWER,
+            ActionKind.DRAFT: DoneWhen.SIGNED if self.actions[0].sign else DoneWhen.APPROVED,
+            ActionKind.COLLECT: DoneWhen.FIELDS,
+        }.get(self.actions[0].kind, DoneWhen.SENT)
+
+    @property
+    def finishing_outcomes(self) -> tuple[str, ...]:
+        return self.done_outcomes or self.outcomes
 
     @field_validator("depends_on")
     @classmethod
@@ -304,6 +459,24 @@ class Task(_Strict):
                 raise ValueError(f"on_outcome {f.on_outcome!r} is not one of outcomes")
             if f.days_before_doj is not None and self.timing.anchor != Anchor.DOJ:
                 raise ValueError("days_before_doj needs a task timed from the joining date")
+        dated = self.timing.anchor in (Anchor.OFFER_ACCEPTED, Anchor.DOJ, Anchor.DAY_OF_MONTH)
+        for a in self.actions:
+            if a.kind == ActionKind.QUESTION and not self.outcomes:
+                raise ValueError("a question action needs the task's outcomes")
+            if set(a.answers) - set(self.outcomes):
+                raise ValueError("action answers must be among the task's outcomes")
+            if a.doj_offset is not None and dated:
+                raise ValueError("doj_offset is only for tasks without a due date")
+            if a.lead_days and not dated:
+                raise ValueError("lead_days needs a task with a due date")
+            if a.kind == ActionKind.DRAFT and not self.approver:
+                raise ValueError("a draft action needs the task's approver")
+            if self.code in (a.from_draft, a.source, a.skip_if_done):
+                raise ValueError("from_draft / source / skip_if_done must name another task")
+        if set(self.done_outcomes) - set(self.outcomes):
+            raise ValueError("done_outcomes must be among outcomes")
+        if self.done_when is not None and not self.actions:
+            raise ValueError("done_when needs actions")
         if self.serious_problem and not any(f.severity == Severity.SERIOUS for f in self.follow_up):
             raise ValueError("a serious_problem task needs a serious follow_up")
         if self.execution == Execution.PERSON_DECIDES and not self.approver:
@@ -331,6 +504,10 @@ class Catalog(_Strict):
             missing = set(t.depends_on) - known
             if missing:
                 raise ValueError(f"{t.code} depends on unknown tasks: {sorted(missing)}")
+            for act in t.actions:
+                for ref in (act.from_draft, act.source, act.skip_if_done):
+                    if ref is not None and ref not in known:
+                        raise ValueError(f"{t.code} action refers to unknown task {ref}")
         self._check_no_cycles()
         return self
 

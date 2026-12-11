@@ -29,9 +29,9 @@ from onboarding_orchestrator.engine import TaskStatus
 from onboarding_orchestrator.joiners import service
 from onboarding_orchestrator.joiners.api import get_planner
 from onboarding_orchestrator.main import app
+from onboarding_orchestrator.messaging.actions import run_step, step_at
 from onboarding_orchestrator.messaging.dispatcher import dispatch, get_now
 from onboarding_orchestrator.messaging.policy import IST
-from onboarding_orchestrator.messaging.steps import run_step, step_at
 from onboarding_orchestrator.settings import Settings, get_settings
 
 from .test_db import example
@@ -136,7 +136,7 @@ def test_review_goes_to_pratishtha_as_a_card_with_buttons(db, approval):
         assert (p["app"], p["approval"]) == ("onboarding", str(approval.id))
         by_fn[p["fn"]] = b["text"]
     assert by_fn == {"ob_approve": "Approve", "ob_hold": "Hold", "ob_reject": "Reject"}
-    assert approval.draft["to"] == [JOINER_EMAIL]
+    assert [t["address"] for t in approval.draft["to"]] == [JOINER_EMAIL]
 
 
 def test_email_reviewer_gets_text_without_a_card(db, planner, joiner):

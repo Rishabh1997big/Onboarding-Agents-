@@ -19,15 +19,44 @@
 #                 basis: pdf | assumed | event_driven | not_in_pdf
 #                 time: fixed local time of day, when the PDF gives one
 #   to / cc       people (roles) or systems the agent's action reaches
-#   escalation    standard = due date: remind owner; 1 day late: remind again and
-#                 inform Pratishtha; 2 days late: inform Pratishtha and Shweta.
-#                 custom = see `reminders`.
-#   serious_problem  condition that goes to Shweta and Niranjan immediately
+#   reminders     the tracker's Reminder / Escalation text, for people to read
+#   follow_up     what the agent actually runs, on top of rules.escalation (which
+#                 applies to every dated task). One trigger per entry:
+#                   days_after_sent: [1, 2]     days after the agent's first message
+#                   days_before_doj: [5, 3]     days before the joining date
+#                   on_due: true                on the due date if not done
+#                   every_days: 2               repeat until done
+#                   minutes_before_session: 60  before the booked session
+#                   on_outcome: "no"            when the task gets this answer
+#                     (+ after_minutes: 120     only if still unresolved by then)
+#                 optional: to (default: the task's `to`), severity normal | urgent |
+#                 serious, basis pdf | assumed, note
+#   outcomes      the answers a task can get (on_outcome must be one of them)
+#   book_first    book before any other day-one session
+#   batch         month_joiners = one shared invite for all joiners of the month
+#   serious_problem  condition that goes to Shweta and Niranjan immediately (RULE-03);
+#                 needs a follow_up with severity: serious
 #   readiness_item   item on the 5 PM first-day readiness check
 # Roles and system names are checked by the loader (catalog/schema.py).
 # =====================================================================
 
 version: 1
+
+# Rules that apply to every task (RULE-02, RULE-03, RULE-04).
+rules:
+  # RULE-02, for every dated task that is not done. "owner" = the task's owner.
+  # Days late are working days. Each task's follow_up adds to this, never replaces it.
+  escalation:
+    on_due: [owner]
+    one_day_late: [owner, pratishtha]
+    two_days_late: [pratishtha, shweta]
+  # RULE-03: background check concern, identity mismatch, laptop very late on day one.
+  serious_problem_to: [shweta, niranjan]
+  # RULE-04: "In the last three days before joining, everything moves twice as fast."
+  last_days_before_joining:
+    enabled: false
+    days_before_doj: 3
+    note: "Off until HR says what 'twice as fast' means (Open Questions #9)."
 tasks:
 
 # ---------------------------------------------------------------- Stage 1
@@ -42,7 +71,9 @@ tasks:
   to: [recruiter, pratishtha]
   agent_action: "Remind the recruiter if any detail is missing or wrong; notify Pratishtha that onboarding has started."
   reminders: "Recruiter told at once if a detail is missing or wrong; then standard."
-  escalation: custom
+  outcomes: [details_ok, detail_missing]
+  follow_up:
+    - {on_outcome: detail_missing, to: [recruiter]}
 
 - code: ONB-002
   name: "Start the background check on Ongrid"
@@ -56,7 +87,8 @@ tasks:
   to: [new_joiner]
   agent_action: "Send a reminder email if the background-check form has not been completed."
   reminders: "New joiner reminded 1 day and 2 days after the request if the Ongrid form is not filled."
-  escalation: custom
+  follow_up:
+    - {days_after_sent: [1, 2], to: [new_joiner]}
   notes: "Who starts the Ongrid request is not named in the PDF; the joiner fills the form."
 
 - code: ONB-003
@@ -73,7 +105,9 @@ tasks:
   to: [shweta, niranjan]
   agent_action: "Send the report, a short summary of concerns and an Approve / Hold / Reject choice."
   reminders: "Any concern goes to Shweta and Niranjan immediately (serious problem)."
-  escalation: custom
+  outcomes: [approve, hold, reject, concern_found]
+  follow_up:
+    - {on_outcome: concern_found, to: [shweta, niranjan], severity: serious}
   serious_problem: "Background check concern"
   notes: "PDF per-person table names only Niranjan for approvals - see Open Questions #11."
 
@@ -88,7 +122,6 @@ tasks:
   timing: {anchor: offer_accepted, offset_days: 1, basis: assumed, text: "After onboarding starts"}
   to: [new_joiner]
   agent_action: "Email the buddy's name, phone and WhatsApp number, plus background-check instructions."
-  escalation: standard
   notes: "Needs the buddy name from ONB-005."
 
 - code: ONB-005
@@ -102,7 +135,6 @@ tasks:
   to: [pratishtha]
   cc: [shweta, niranjan]
   agent_action: "Send HR a form to provide manager, buddy, seat, laptop and work mode."
-  escalation: standard
   notes: "Agent sends the form; done when Pratishtha returns manager, buddy, seat, laptop and work mode."
 
 - code: ONB-006
@@ -116,7 +148,6 @@ tasks:
   timing: {anchor: offer_accepted, offset_days: 1, basis: assumed, text: "After joining details are available"}
   to: [akash, partap]
   agent_action: "Email the laptop type and delivery address."
-  escalation: standard
   notes: "Needs laptop type and delivery address from ONB-005."
 
 # ---------------------------------------------------------------- Stage 2
@@ -132,7 +163,8 @@ tasks:
   to: [manager, mentor, domain_owner]
   agent_action: "Email the new joiner's details and a ready-made training-plan template; send reminders 5 and 3 days before joining."
   reminders: "Reminders 5 and 3 days before joining; then standard."
-  escalation: custom
+  follow_up:
+    - {days_before_doj: [5, 3], to: [manager, mentor, domain_owner]}
   readiness_item: training_plan
   notes: "Due the day before joining because the 5 PM readiness check includes the training plan."
 
@@ -146,7 +178,6 @@ tasks:
   timing: {anchor: doj, offset_days: -5, basis: assumed, text: "Before joining; VTS joiners only"}
   to: [pratishtha]
   agent_action: "Remind Pratishtha to request login details from the client."
-  escalation: standard
   notes: "Agent reminds; Pratishtha requests the login details from the client."
 
 - code: ONB-009
@@ -161,7 +192,8 @@ tasks:
   to: [new_joiner]
   agent_action: "Send the agreement for online or offline signature, with reminders every 2 days."
   reminders: "Reminders every 2 days (PDF says 'from the DOJ' - see Open Questions #5)."
-  escalation: custom
+  follow_up:
+    - {every_days: 2, to: [new_joiner], basis: assumed, note: "Counted from the first message; PDF says 'from the DOJ' (Open Questions #5)"}
   readiness_item: laptop_agreement
   notes: "PDF timing is contradictory - see Open Questions #5."
 
@@ -176,7 +208,8 @@ tasks:
   to: [new_joiner]
   agent_action: "Email the BigStep email login, welcome note, company handbook, forms and document-upload folder; remind every 3 days until complete."
   reminders: "Reminders every 3 days until everything is done."
-  escalation: custom
+  follow_up:
+    - {every_days: 3, to: [new_joiner]}
   readiness_item: email_forms_documents
   notes: "Send at the start of the 10-day window; due the day before joining (readiness check: email account, forms, documents)."
 
@@ -190,7 +223,6 @@ tasks:
   timing: {anchor: doj, offset_days: -2, basis: assumed, text: "Before joining"}
   to: [pratishtha]
   agent_action: "Place a 15-minute slot in Pratishtha's calendar with a short note on pending items."
-  escalation: standard
 
 - code: ONB-012
   name: "Office joiners: share the office guide and seat number"
@@ -205,7 +237,6 @@ tasks:
   timing: {anchor: doj, offset_days: -2, basis: assumed, text: "Before joining; office joiners only"}
   to: [new_joiner, shweta]
   agent_action: "Prepare the office guide and seat number for the new joiner; ask Shweta Yes/No whether the team should be in the office on day one."
-  escalation: standard
   notes: "PDF does not say who approves the office guide itself - see Open Questions #10."
 
 - code: ONB-013
@@ -220,7 +251,6 @@ tasks:
   timing: {anchor: doj, offset_days: -1, basis: assumed, text: "Before joining"}
   to: [pratishtha]
   agent_action: "Prepare a draft team introduction post for Pratishtha to approve or edit."
-  escalation: standard
   notes: "Must be approved before ONB-025 posts it on day one."
 
 - code: ONB-014
@@ -234,7 +264,6 @@ tasks:
   timing: {anchor: doj, offset_days: -1, basis: assumed, text: "Before joining"}
   to: [resource_management_sheet]
   agent_action: "Add a new row with the joiner's details."
-  escalation: standard
 
 - code: ONB-015
   name: "Check the laptop has been sent"
@@ -248,7 +277,8 @@ tasks:
   to: [partap, pratishtha, shweta]
   agent_action: "Request dispatch status and tracking number from Partap; alert Pratishtha and Shweta if not sent 2 days before joining."
   reminders: "Alert to Pratishtha and Shweta if not dispatched 2 days before joining."
-  escalation: custom
+  follow_up:
+    - {on_due: true, to: [pratishtha, shweta], severity: urgent}
   readiness_item: laptop_dispatched
 
 # ---------------------------------------------------------------- Stage 3
@@ -263,7 +293,6 @@ tasks:
   to: [new_joiner]
   agent_action: "Send a welcome email and G-Chat message at 8:00 AM."
   reminders: "Sent at 8:00 AM."
-  escalation: custom
   notes: "8:00 AM clashes with the 'no messages 8 PM - 9 AM' rule - see Open Questions #2."
 
 - code: ONB-017
@@ -279,7 +308,10 @@ tasks:
   cc: [shweta, niranjan]
   agent_action: "Ask the new joiner if the laptop arrived at 9:30 AM; urgently email Partap if not; copy Shweta and Niranjan if more than 2 hours late."
   reminders: "9:30 AM check; urgent email to Partap if not arrived; Shweta and Niranjan if more than 2 hours late (serious problem)."
-  escalation: custom
+  outcomes: ["yes", "no"]
+  follow_up:
+    - {on_outcome: "no", to: [partap], severity: urgent}
+    - {on_outcome: "no", after_minutes: 120, to: [shweta, niranjan], severity: serious, basis: assumed, note: "2 hours counted from the 9:30 AM check (Open Questions #8)"}
   serious_problem: "Laptop more than 2 hours late on day one"
   notes: "'2 hours late' baseline not defined - see Open Questions #8."
 
@@ -295,7 +327,7 @@ tasks:
   to: [new_joiner, pratishtha]
   agent_action: "Book this session first, before anything else, and remind participants."
   reminders: "Book first, before any other day-one session."
-  escalation: custom
+  book_first: true
 
 - code: ONB-019
   name: "Collect photos for identity check (interview, PAN, Aadhaar, first day)"
@@ -307,7 +339,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [recruiter, identity_photos_folder]
   agent_action: "Request missing photos and save all photos in one private folder."
-  escalation: standard
   notes: "All photos saved in one private folder."
 
 - code: ONB-020
@@ -324,7 +355,9 @@ tasks:
   to: [recruiter, pratishtha]
   agent_action: "Present the four photos side by side so they can compare and mark Match or Mismatch."
   reminders: "Mismatch goes to Shweta and Niranjan immediately (serious problem)."
-  escalation: custom
+  outcomes: [match, mismatch]
+  follow_up:
+    - {on_outcome: mismatch, to: [shweta, niranjan], severity: serious}
   serious_problem: "Identity photo mismatch"
 
 - code: ONB-021
@@ -338,7 +371,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [recruiter, new_joiner]
   agent_action: "Prepare the letter for recruiter approval, then send it to the new joiner for online signature."
-  escalation: standard
   notes: "After approval the new joiner signs online."
 
 - code: ONB-022
@@ -353,7 +385,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [manager]
   agent_action: "Prepare one document containing all photos for the manager to sign online."
-  escalation: standard
 
 - code: ONB-023
   name: "Welcome call"
@@ -365,7 +396,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "On DOJ"}
   to: [pratishtha]
   agent_action: "Remind Pratishtha to schedule the welcome call on the date of joining."
-  escalation: standard
 
 - code: ONB-024
   name: "Show how to use G-Chat"
@@ -377,7 +407,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: assumed, text: "First day"}
   to: [new_joiner]
   agent_action: "Provide a short G-Chat usage guide / reminder for the session."
-  escalation: standard
   notes: "PDF does not name who shows G-Chat; Pratishtha assumed - see Open Questions #13."
 
 - code: ONB-025
@@ -391,7 +420,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day; after approval"}
   to: [chat_space_team_official]
   agent_action: "Publish the introduction post approved by Pratishtha."
-  escalation: standard
 
 - code: ONB-026
   name: "Add the new joiner to all company groups"
@@ -404,7 +432,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [new_joiner, company_chat_spaces]
   agent_action: "Add to BigStep Team Official, Cheer Up Souls, AI Updates + Knowledge Sharing, Recognitions & Achievements, Celebration Group; VTS Team if applicable; The office crew for WFO."
-  escalation: standard
   notes: "VTS Team space only for VTS joiners; The office crew only for WFO joiners."
 
 - code: ONB-027
@@ -418,7 +445,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [admin_console, resource_management_sheet]
   agent_action: "Update job title, manager and team in the admin console and the Resource Management sheet."
-  escalation: standard
 
 - code: ONB-028
   name: "Set up timesheet reminders"
@@ -431,7 +457,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [new_joiner, hr_assistant_account]
   agent_action: "Create a G-Chat space with the HR Assistant account for timesheet reminders."
-  escalation: standard
 
 - code: ONB-029
   name: "Introduce the HR buddy and work buddy"
@@ -444,7 +469,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [new_joiner, hr_buddy, work_buddy]
   agent_action: "Email both buddies' details and send a G-Chat introduction."
-  escalation: standard
 
 - code: ONB-030
   name: "System Usage session by Akash"
@@ -457,7 +481,8 @@ tasks:
   to: [new_joiner, akash]
   agent_action: "Send a meeting invite and reminder."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
 
 - code: ONB-031
   name: "Work and leave policy session"
@@ -470,7 +495,8 @@ tasks:
   to: [pratishtha, new_joiner]
   agent_action: "Send a meeting invite; include leave-approval steps for the new joiner's project."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
 
 - code: ONB-032
   name: "Learning and work report session"
@@ -483,7 +509,8 @@ tasks:
   to: [pratishtha, new_joiner]
   agent_action: "Send a meeting invite and the work-report format."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
 
 - code: ONB-033
   name: "Phishing awareness session by Apurva"
@@ -496,7 +523,8 @@ tasks:
   to: [apurva, new_joiner]
   agent_action: "Send a meeting invite and share the session slides on G-Chat."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
 
 - code: ONB-034
   name: "Timesheet type, manager and daily stand-up time"
@@ -509,7 +537,8 @@ tasks:
   to: [pratishtha, new_joiner]
   agent_action: "Send a one-page summary and an invite to the daily stand-up meeting."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
 
 - code: ONB-035
   name: "Remind about documents not uploaded"
@@ -523,7 +552,6 @@ tasks:
   to: [new_joiner]
   agent_action: "Send a reminder listing only the documents that are still missing."
   reminders: "Reminder after 2 days listing only missing documents."
-  escalation: custom
 
 - code: ONB-036
   name: "Update the anniversary, birthday and order sheets"
@@ -535,7 +563,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day"}
   to: [anniversary_sheet, birthday_sheet, order_sheet]
   agent_action: "Update the new joiner's joining date and birthday in those sheets."
-  escalation: standard
 
 - code: ONB-037
   name: "Coffee meeting for senior hires"
@@ -549,7 +576,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day; senior hires only; subject to approval"}
   to: [pratishtha, vidit, niranjan, senior_manager]
   agent_action: "Ask Pratishtha whether the joiner is senior; if yes, arrange a meeting invite with Vidit, Niranjan or a senior manager."
-  escalation: standard
   notes: "Set 'Senior hire?' on the joiner profile once Pratishtha answers."
 
 - code: ONB-038
@@ -564,7 +590,6 @@ tasks:
   to: [new_joiner, pratishtha]
   agent_action: "Send the checklist to the new joiner at 4:00 PM and ask Pratishtha to check it once done."
   reminders: "Sent at 4:00 PM."
-  escalation: custom
 
 - code: ONB-039
   name: "Work report group"
@@ -578,7 +603,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day; if required"}
   to: [manager]
   agent_action: "Ask the manager Yes/No whether a group is needed; create it if yes."
-  escalation: standard
 
 - code: ONB-040
   name: "Provident fund (UAN) details"
@@ -591,7 +615,6 @@ tasks:
   to: [new_joiner]
   cc: [payroll]
   agent_action: "Email UAN instructions and a video; copy payroll."
-  escalation: standard
   notes: "Copy to payroll."
 
 - code: ONB-041
@@ -605,7 +628,8 @@ tasks:
   to: [vidit, new_joiner]
   agent_action: "Check the session date and time with Vidit and schedule; invite the new joiner to the next group session."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
   notes: "Next group session - date comes from Vidit. PDF calls this 'Agent does it' though Vidit runs it - see Open Questions #12."
 
 - code: ONB-042
@@ -619,7 +643,8 @@ tasks:
   to: [shweta, new_joiner]
   agent_action: "Check the session date and time with Shweta and schedule it within the first week."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
   notes: "Within the first week. PDF calls this 'Agent does it' though Shweta runs it - see Open Questions #12."
 
 - code: ONB-043
@@ -633,7 +658,8 @@ tasks:
   to: [balram, new_joiner]
   agent_action: "Check the session date and time with Balram and send a meeting invite."
   reminders: "Invite plus reminder before the session."
-  escalation: custom
+  follow_up:
+    - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
   notes: "Date comes from Balram. PDF calls this 'Agent does it' though Balram runs it - see Open Questions #12."
 
 - code: ONB-044
@@ -646,7 +672,6 @@ tasks:
   timing: {anchor: doj, offset_days: 0, basis: pdf, text: "First day; VTS joiners only"}
   to: [new_joiner]
   agent_action: "Send the video and a form to confirm it has been watched."
-  escalation: standard
   notes: "Done when the joiner submits the confirmation form."
 
 # ---------------------------------------------------------------- Stage 4
@@ -661,7 +686,6 @@ tasks:
   timing: {anchor: doj, offset_days: 1, basis: pdf, text: "Day 1-2"}
   to: [pratishtha, new_joiner]
   agent_action: "Prepare both documents for Pratishtha to approve, then send them to the new joiner for online signature."
-  escalation: standard
   notes: "Offer letter after joining is unusual - see Open Questions #4."
 
 - code: ONB-046
@@ -674,7 +698,6 @@ tasks:
   timing: {anchor: doj, offset_days: 1, basis: pdf, text: "Day 2"}
   to: [new_joiner, manager]
   agent_action: "Ask the new joiner if they have met their team; send the manager a meeting invite if not."
-  escalation: standard
   notes: "Manager gets a meeting invite if the joiner has not met the team."
 
 - code: ONB-047
@@ -687,7 +710,6 @@ tasks:
   timing: {anchor: doj, offset_days: 1, basis: pdf, text: "Day 2"}
   to: [recruiter]
   agent_action: "Remind the recruiter to post the LinkedIn welcome post."
-  escalation: standard
   notes: "PDF calls this 'Agent does it' but the recruiter posts - see Open Questions #12."
 
 - code: ONB-048
@@ -700,7 +722,6 @@ tasks:
   timing: {anchor: doj, offset_days: 4, basis: pdf, text: "Day 5"}
   to: [abhishek_tanwar]
   agent_action: "Email the joiner's name, job title, joining date and employee code."
-  escalation: standard
 
 - code: ONB-049
   name: "Freshers: service agreement"
@@ -714,7 +735,6 @@ tasks:
   timing: {anchor: doj, offset_days: 4, basis: pdf, text: "Day 5; freshers only"}
   to: [shweta, pratishtha, new_joiner]
   agent_action: "Ask Shweta about the terms; prepare the agreement for Pratishtha's approval; send it to the new joiner for signature."
-  escalation: standard
 
 - code: ONB-050
   name: "Finance and HR joiners: confidentiality agreement"
@@ -727,7 +747,6 @@ tasks:
   timing: {anchor: doj, offset_days: 4, basis: pdf, text: "Day 5; Finance and HR joiners only"}
   to: [pratishtha, new_joiner]
   agent_action: "Prepare the confidentiality agreement for Pratishtha's approval, then send it to the new joiner for signature."
-  escalation: standard
 
 - code: ONB-051
   name: "HR One account and session"
@@ -739,7 +758,6 @@ tasks:
   timing: {anchor: doj, offset_days: 2, basis: pdf, text: "Day 2-3"}
   to: [pratishtha, new_joiner]
   agent_action: "Remind Pratishtha to create the account; invite the new joiner to the session and provide the tax guide and a short quiz."
-  escalation: standard
 
 - code: ONB-052
   name: "HRMS account"
@@ -751,7 +769,6 @@ tasks:
   timing: {anchor: doj, offset_days: 2, basis: pdf, text: "Day 2-3"}
   to: [pratishtha]
   agent_action: "Remind Pratishtha to create the HRMS account."
-  escalation: standard
 
 - code: ONB-053
   name: "Check daily stand-up meetings are happening"
@@ -765,7 +782,9 @@ tasks:
   to: [new_joiner, shweta, domain_owner]
   agent_action: "Ask the new joiner if the stand-up happened; alert Shweta and the domain owner if not."
   reminders: "Alert to Shweta and domain owner if the stand-up did not happen."
-  escalation: custom
+  outcomes: ["yes", "no"]
+  follow_up:
+    - {on_outcome: "no", to: [shweta, domain_owner], severity: urgent}
 
 - code: ONB-054
   name: "Set goals (KRA, KPI and Balanced Scorecard)"
@@ -778,7 +797,6 @@ tasks:
   timing: {anchor: doj, offset_days: 9, basis: pdf, text: "Day 7-10"}
   to: [manager, pratishtha]
   agent_action: "Send the manager the goals template and a meeting invite; remind Pratishtha to enter the goals in the tool."
-  escalation: standard
   notes: "Pratishtha then enters the goals in the tool."
 
 - code: ONB-055
@@ -792,7 +810,7 @@ tasks:
   to: [pradeep, month_joiners]
   agent_action: "Send one shared invite for all new joiners of the month."
   reminders: "One shared invite for all joiners of the month."
-  escalation: custom
+  batch: month_joiners
   notes: "Monthly session; no fixed date in the PDF."
 
 - code: ONB-056
@@ -805,7 +823,6 @@ tasks:
   timing: {anchor: doj, offset_days: 19, basis: pdf, text: "Day 20"}
   to: [new_joiner]
   agent_action: "Email the insurance app details and policy."
-  escalation: standard
 
 - code: ONB-057
   name: "Health card"
@@ -818,7 +835,6 @@ tasks:
   timing: {anchor: doj, offset_days: 29, basis: pdf, text: "Day 30"}
   to: [abhishek_tanwar, new_joiner, partap]
   agent_action: "Remind Abhishek; send the health card to the new joiner once Partap shares it."
-  escalation: standard
   notes: "Sent to the joiner once Partap shares the card."
 
 - code: ONB-058
@@ -832,7 +848,6 @@ tasks:
   timing: {anchor: event, basis: event_driven, text: "When ready"}
   to: [background_check_folder]
   agent_action: "Save the report in the background-check folder using a standard name."
-  escalation: standard
   notes: "When the final report is ready."
 
 - code: ONB-059
@@ -845,7 +860,6 @@ tasks:
   timing: {anchor: day_of_month, day: 28, basis: pdf, text: "28th of each month"}
   to: [nitish, new_joiner]
   agent_action: "Send an invite to the monthly session."
-  escalation: standard
   notes: "Next 28th on or after the joining date (not moved for weekends)."
 
 - code: ONB-060
@@ -858,7 +872,6 @@ tasks:
   timing: {anchor: doj, offset_days: 29, basis: pdf, text: "Day 30"}
   to: [pratishtha]
   agent_action: "Book a 15-minute call and include a short note on the joiner's progress."
-  escalation: standard
 
 - code: ONB-061
   name: "Feedback survey (3 questions)"
@@ -871,7 +884,9 @@ tasks:
   to: [new_joiner, pratishtha]
   agent_action: "Send the 3-question survey; alert Pratishtha the same day if the joiner is unhappy."
   reminders: "Alert to Pratishtha the same day if the joiner is unhappy."
-  escalation: custom
+  outcomes: [happy, unhappy]
+  follow_up:
+    - {on_outcome: unhappy, to: [pratishtha], severity: urgent, note: "Same day"}
 
 - code: ONB-062
   name: "Probation feedback"
@@ -884,7 +899,6 @@ tasks:
   to: [manager]
   cc: [hr_team]
   agent_action: "Send the manager a feedback form and request confirmation of the joiner's permanent role; copy HR."
-  escalation: standard
   notes: "Copy to HR."
 
 # ------------------------------------------- Unitemized placeholders (disabled)

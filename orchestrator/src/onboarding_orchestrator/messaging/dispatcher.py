@@ -10,12 +10,15 @@ Cloud Tasks calls ``POST /tasks/dispatch/{id}`` at the row's send time. Order:
 5. Called before send_after?     -> re-schedule for send_after.
 6. To the joiner (RULE-01)?      -> quiet hours / daily cap: re-schedule for the
                                     next allowed time. A per-joiner lock makes the
-                                    count safe when two rows go at once.
+                                    count safe when two rows go at once. Rows marked
+                                    ``exempt`` (fixed-time day-one steps) skip this
+                                    only while FIXED_TIME_EXEMPT is on.
 7. ONBOARDING_SEND_ENABLED off?  -> ``shadowed``: logged, not sent.
 8. Joiner not in the pilot?      -> ``skipped``.
 9. Mark ``sending`` and COMMIT, then send, then mark ``sent``.
    SendError (the provider said no) -> back to pending; the route answers 503 so
-   Cloud Tasks retries, until DISPATCH_MAX_ATTEMPTS -> ``failed``. Any other
+   Cloud Tasks retries, until DISPATCH_MAX_ATTEMPTS -> ``failed``. A permanent
+   SendError (bad address, Chat app not added) -> ``failed`` at once. Any other
    error means we can't tell whether it went -> ``failed`` straight away.
 
 In shadow mode shadowed rows count toward the daily cap, so shadow runs show the
@@ -34,7 +37,9 @@ from sqlalchemy.orm import Session
 from ..clients import Message, Sender, SendError, TaskQueue
 from ..db import (
     OUTBOX_DONE,
+    Approval,
     Audience,
+    Channel,
     Joiner,
     JoinerStatus,
     MessageLog,
@@ -98,7 +103,7 @@ def dispatch(
         s.commit()
         return Result("early", detail=name)
 
-    if row.audience == Audience.JOINER:
+    if row.audience == Audience.JOINER and not (row.exempt and settings.fixed_time_exempt):
         s.execute(select(func.pg_advisory_xact_lock(row.joiner_id)))
         shadow = not settings.send_enabled
         rules = Rules(settings.quiet_start, settings.quiet_end, settings.joiner_max_per_day)
@@ -144,6 +149,9 @@ def _send(s: Session, row: Outbox, *, settings: Settings, sender: Sender, now: d
     try:
         provider_id = sender.send(message)
     except SendError as e:
+        if e.permanent:
+            row = s.get(Outbox, row.id, with_for_update=True, populate_existing=True)
+            return _close(s, row, OutboxStatus.FAILED, "failed", f"permanent: {e}"[:500])
         return _after_error(s, row.id, settings, f"{e}", definite=True)
     except Exception as e:  # noqa: BLE001 - unknown outcome; recorded, never re-sent
         log.exception("unclear send outcome for outbox %s", row.id)
@@ -152,6 +160,8 @@ def _send(s: Session, row: Outbox, *, settings: Settings, sender: Sender, now: d
     row = s.get(Outbox, row.id, with_for_update=True, populate_existing=True)
     row.status = OutboxStatus.SENT
     row.last_error = None
+    if row.channel == Channel.CHAT and row.payload.get("cards") and provider_id:
+        _remember_card(s, row.payload.get("approval_id"), provider_id)
     _log_message(s, row, now, shadow=False)
     audit(s, ACTOR, "outbox", row.id, "sent", {"provider_id": provider_id})
     s.commit()
@@ -188,6 +198,13 @@ def _close(s: Session, row: Outbox, status: OutboxStatus, outcome: str, reason: 
         log.error("outbox %s failed: %s", row.id, reason)
     s.commit()
     return Result(outcome, detail=reason)
+
+
+def _remember_card(s: Session, approval_id: int | None, message_name: str) -> None:
+    """Keep the Chat message of an approval card, so it can be edited later."""
+    a = s.get(Approval, approval_id) if approval_id else None
+    if a is not None and a.card_message_id is None:
+        a.card_message_id = message_name
 
 
 def _sent_today(s: Session, joiner_id: int, now: datetime, shadow: bool) -> int:

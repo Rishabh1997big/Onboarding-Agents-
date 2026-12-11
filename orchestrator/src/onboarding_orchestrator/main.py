@@ -14,9 +14,11 @@ from html import escape
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
+from .approvals.api import router as approvals_router
 from .catalog import Task, get_catalog
 from .joiners.api import router as joiners_router
 from .messaging.api import router as tasks_router
+from .people.api import router as people_router
 from .preview import router as preview_router
 from .ui import badge, icon, layout, role_label, rule, stat_card
 
@@ -31,6 +33,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="onboarding-orchestrator", version="0.1.0", lifespan=lifespan)
 app.include_router(preview_router)
 app.include_router(joiners_router)
+app.include_router(people_router)
+app.include_router(approvals_router)
 app.include_router(tasks_router)
 
 STAGES = {

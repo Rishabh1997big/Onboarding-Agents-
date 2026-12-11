@@ -160,6 +160,11 @@ class TaskInstance(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_by: Mapped[str | None] = mapped_column(Text)
     approval_status: Mapped[str | None] = mapped_column(Text)  # used from step 3
+    # The answer the task got (one of the catalog task's `outcomes`), and when.
+    outcome: Mapped[str | None] = mapped_column(Text)
+    outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Start of the calendar session the task books; session reminders count back from it.
+    session_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -230,6 +235,9 @@ class Outbox(Base):
     audience: Mapped[Audience] = mapped_column(_enum(Audience, "outbox_audience"))
     recipient: Mapped[str] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # A fixed-time day-one step (8:00 welcome ...). Skips quiet hours and the daily
+    # cap only while FIXED_TIME_EXEMPT is on (Open Questions #2 and #3).
+    exempt: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     send_after: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[OutboxStatus] = mapped_column(
         _enum(OutboxStatus, "outbox_status"), server_default=OutboxStatus.PENDING.value

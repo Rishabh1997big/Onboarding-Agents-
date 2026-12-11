@@ -104,9 +104,14 @@ class Basis(StrEnum):
     NOT_IN_PDF = "not_in_pdf"
 
 
-class Escalation(StrEnum):
-    STANDARD = "standard"
-    CUSTOM = "custom"
+class Severity(StrEnum):
+    NORMAL = "normal"  # a reminder
+    URGENT = "urgent"  # e.g. the laptop has not arrived on day one
+    SERIOUS = "serious"  # RULE-03: goes out at once, also in quiet hours once HR agrees
+
+
+class Batch(StrEnum):
+    MONTH_JOINERS = "month_joiners"  # one shared invite for all joiners of the month
 
 
 class ReadinessItem(StrEnum):
@@ -140,6 +145,100 @@ class Timing(_Strict):
         return self
 
 
+TRIGGERS = (
+    "days_after_sent",
+    "days_before_doj",
+    "on_due",
+    "every_days",
+    "minutes_before_session",
+    "on_outcome",
+)
+
+
+class FollowUp(_Strict):
+    """One machine-readable reminder or alert, on top of the standard escalation.
+
+    Exactly one trigger:
+      days_after_sent         [1, 2]  N calendar days after the agent's first message
+      days_before_doj         [5, 3]  N calendar days before the joining date
+      on_due                  true    on the due date, if the task is not done
+      every_days              2       repeat every N days after the first message, until done
+      minutes_before_session  60      before the calendar session the task books
+      on_outcome              "no"    when the task's answer is this outcome; with
+                                      after_minutes, only if still unresolved by then
+    A day on a weekend or holiday moves to the next working day; days_before_doj
+    moves to the working day before, like due dates.
+    """
+
+    days_after_sent: tuple[int, ...] | None = None
+    days_before_doj: tuple[int, ...] | None = None
+    on_due: bool | None = None
+    every_days: int | None = Field(default=None, ge=1)
+    minutes_before_session: int | None = Field(default=None, ge=1)
+    on_outcome: str | None = None
+    after_minutes: int | None = Field(default=None, ge=1)
+
+    to: tuple[str, ...] = ()  # empty = the task's people in `to`
+    severity: Severity = Severity.NORMAL
+    basis: Basis = Basis.PDF
+    note: str | None = None
+
+    @property
+    def trigger(self) -> str:
+        return next(n for n in TRIGGERS if getattr(self, n) not in (None, False))
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        set_ = [n for n in TRIGGERS if getattr(self, n) not in (None, False)]
+        if len(set_) != 1:
+            raise ValueError(f"a follow_up needs exactly one trigger, got {set_ or 'none'}")
+        for days in (self.days_after_sent, self.days_before_doj):
+            if days is not None and (not days or min(days) < 1):
+                raise ValueError("day lists must be non-empty and positive")
+        if self.after_minutes is not None and self.on_outcome is None:
+            raise ValueError("after_minutes only goes with on_outcome")
+        unknown = set(self.to) - PERSON_ROLES
+        if unknown:
+            raise ValueError(f"unknown follow_up recipients: {sorted(unknown)}")
+        if self.severity == Severity.SERIOUS and not self.to:
+            raise ValueError("a serious follow_up must name its recipients")
+        return self
+
+
+class Ladder(_Strict):
+    """RULE-02, the standard escalation for every dated task that is not done."""
+
+    on_due: tuple[str, ...]  # "owner" = the task's owner
+    one_day_late: tuple[str, ...]
+    two_days_late: tuple[str, ...]
+
+
+class LastDaysRule(_Strict):
+    """RULE-04: 'everything moves twice as fast' before joining (Open Questions #9)."""
+
+    enabled: bool
+    days_before_doj: int = Field(ge=1)
+    note: str
+
+
+class Rules(_Strict):
+    escalation: Ladder
+    serious_problem_to: tuple[str, ...]  # RULE-03
+    last_days_before_joining: LastDaysRule
+
+    @model_validator(mode="after")
+    def _check_roles(self) -> Self:
+        allowed = PERSON_ROLES | {"owner"}
+        for name in ("on_due", "one_day_late", "two_days_late"):
+            unknown = set(getattr(self.escalation, name)) - allowed
+            if unknown:
+                raise ValueError(f"unknown escalation recipients: {sorted(unknown)}")
+        unknown = set(self.serious_problem_to) - PERSON_ROLES
+        if unknown:
+            raise ValueError(f"unknown serious_problem_to: {sorted(unknown)}")
+        return self
+
+
 class Task(_Strict):
     code: str = Field(pattern=CODE_RE.pattern)
     name: str
@@ -155,8 +254,11 @@ class Task(_Strict):
     to: tuple[str, ...] = ()
     cc: tuple[str, ...] = ()
     agent_action: str
-    reminders: str | None = None
-    escalation: Escalation | None = None
+    reminders: str | None = None  # the tracker's text, for people; follow_up is what runs
+    follow_up: tuple[FollowUp, ...] = ()
+    outcomes: tuple[str, ...] = ()  # answers the task can get, e.g. [yes, no]
+    book_first: bool = False  # book before any other day-one session (ONB-018)
+    batch: Batch | None = None
     serious_problem: str | None = None
     readiness_item: ReadinessItem | None = None
     placeholder: bool = False
@@ -197,10 +299,13 @@ class Task(_Strict):
                 raise ValueError(f"unknown {field}: {sorted(unknown)}")
         if not self.to:
             raise ValueError("a real task needs at least one recipient in `to`")
-        if self.escalation is None:
-            raise ValueError("a real task needs an escalation rule")
-        if self.escalation == Escalation.CUSTOM and not self.reminders:
-            raise ValueError("custom escalation needs a `reminders` description")
+        for f in self.follow_up:
+            if f.on_outcome is not None and f.on_outcome not in self.outcomes:
+                raise ValueError(f"on_outcome {f.on_outcome!r} is not one of outcomes")
+            if f.days_before_doj is not None and self.timing.anchor != Anchor.DOJ:
+                raise ValueError("days_before_doj needs a task timed from the joining date")
+        if self.serious_problem and not any(f.severity == Severity.SERIOUS for f in self.follow_up):
+            raise ValueError("a serious_problem task needs a serious follow_up")
         if self.execution == Execution.PERSON_DECIDES and not self.approver:
             raise ValueError("person_decides tasks need an approver")
         if self.execution == Execution.AGENT_PREPARES and not self.approver:
@@ -212,6 +317,7 @@ class Task(_Strict):
 
 class Catalog(_Strict):
     version: int
+    rules: Rules
     tasks: tuple[Task, ...]
 
     @model_validator(mode="after")

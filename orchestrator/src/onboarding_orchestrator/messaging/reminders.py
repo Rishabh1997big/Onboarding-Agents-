@@ -1,0 +1,338 @@
+"""The sweep: turns the catalog's reminder rules into outbox rows (flow B).
+
+Cloud Scheduler calls ``POST /jobs/sweep`` every few minutes. For every
+active joiner and every open, applicable task it works out what is due *now*:
+
+- the standard escalation (RULE-02, ``rules.escalation`` in tasks.yaml):
+  the owner on the due date, owner + Pratishtha at 1 working day late,
+  Pratishtha + Shweta at 2 or more. Each step goes once per due date.
+- the task's own ``follow_up`` entries (days after sent, days before joining,
+  on the due date, every N days, before a session, on an answer).
+
+Each message becomes an outbox row with a key that names the joiner, task, rule,
+occasion and recipient, so the sweep can run any number of times and each
+message is queued once. The dispatcher then applies quiet hours, the daily cap,
+shadow mode and the pilot list.
+
+Rules:
+- Day-based reminders are queued on their day from REMINDER_TIME (10:00 IST),
+  so nobody gets one at 1 AM; a day the sweep never ran is not caught up.
+- "Days after sent" and "every N days" count from the due date: the agent's
+  first message goes out on the due date. If such a day falls on a weekend or
+  holiday it moves to the next working day; "days before joining" moves to the
+  working day before, like due dates.
+- On the due date the owner is not reminded for ``agent_does_it`` tasks (the agent
+  does those itself) nor for fixed-time steps (the step itself goes that day, see
+  steps.py). The late steps still go.
+- Session reminders need the task's ``session_at`` (set when the invite is booked).
+- An answer (``on_outcome``) alert goes even if the task is then marked done; one
+  with ``after_minutes`` only if the answer is unchanged and the task still open.
+- RULE-04 ("last days before joining") is not applied while it is disabled.
+
+Safety net: a row still pending STALE_AFTER past its send time (its Cloud Task
+was lost) gets a fresh Cloud Task. Dispatching a row twice is harmless.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from ..catalog.schema import PERSON_ROLES, Execution, FollowUp, Rules, Severity, Task
+from ..clients import TaskQueue
+from ..db import Audience, Joiner, JoinerStatus, Outbox, TaskInstance
+from ..engine import TaskStatus, WorkCalendar
+from ..joiners.service import Planner, audit
+from ..settings import Settings
+from .outbox import dispatch_path, due_pending, enqueue, schedule, task_name
+from .policy import IST
+from .recipients import recipients
+from .steps import sweep_steps
+
+ACTOR = "sweep"
+STALE_AFTER = timedelta(minutes=10)
+NOT_MESSAGED = frozenset({"hr_ai_agent"})  # the agent does not remind itself
+
+
+# ---- what is due (pure) --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TaskView:
+    """The task-instance facts the planner needs."""
+
+    due_on: date | None
+    status: TaskStatus = TaskStatus.NOT_STARTED
+    outcome: str | None = None
+    outcome_at: datetime | None = None
+    session_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Reminder:
+    kind: str  # "escalation:on_due" or "follow_up:<n>:<trigger>"
+    ref: str  # the occasion: a date or a time, so a later occasion is a new message
+    roles: tuple[str, ...]
+    severity: Severity
+    detail: dict = field(default_factory=dict)
+
+
+def reminders_due(
+    task: Task,
+    view: TaskView,
+    *,
+    doj: date,
+    now: datetime,
+    cal: WorkCalendar,
+    rules: Rules,
+    reminder_time: time,
+) -> list[Reminder]:
+    local = now.astimezone(IST)
+    today = local.date()
+    day_open = local.time() >= reminder_time
+    is_open = view.status != TaskStatus.COMPLETED
+    due = view.due_on
+    out: list[Reminder] = []
+
+    # RULE-02, the standard ladder
+    if is_open and due is not None and day_open:
+        ladder = rules.escalation
+        late = cal.working_days_between(due, today)
+        if today == due and task.execution != Execution.AGENT_DOES_IT and not task.timing.time:
+            out.append(_step("on_due", due, ladder.on_due, task, Severity.NORMAL, 0))
+        elif today > due and late == 1:
+            out.append(_step("one_day_late", due, ladder.one_day_late, task, Severity.NORMAL, 1))
+        elif today > due and late >= 2:
+            out.append(
+                _step("two_days_late", due, ladder.two_days_late, task, Severity.URGENT, late)
+            )
+
+    for n, f in enumerate(task.follow_up):
+        kind = f"follow_up:{n}:{f.trigger}"
+        roles = f.to or task.to
+        r = None
+        if f.on_outcome is not None:
+            r = _on_outcome(f, view, now, is_open, kind, roles)
+        elif f.minutes_before_session is not None:
+            s = view.session_at
+            if (
+                is_open
+                and s is not None
+                and s - timedelta(minutes=f.minutes_before_session) <= now < s
+            ):
+                r = Reminder(kind, s.isoformat(), roles, f.severity, {"session_at": s})
+        elif is_open and day_open and _day_matches(f, today, due, doj, cal):
+            r = Reminder(kind, today.isoformat(), roles, f.severity, {"due_on": due})
+        if r is not None:
+            out.append(r)
+    return out
+
+
+def _step(name: str, due: date, roles: Iterable[str], task: Task, sev: Severity, late: int):
+    who = tuple(task.owner if r == "owner" else r for r in roles)
+    return Reminder(
+        f"escalation:{name}", due.isoformat(), who, sev, {"due_on": due, "days_late": late}
+    )
+
+
+def _on_outcome(f: FollowUp, v: TaskView, now: datetime, is_open: bool, kind, roles):
+    if v.outcome != f.on_outcome or v.outcome_at is None:
+        return None
+    if f.after_minutes is not None and (
+        not is_open or now < v.outcome_at + timedelta(minutes=f.after_minutes)
+    ):
+        return None
+    return Reminder(kind, v.outcome_at.isoformat(), roles, f.severity, {"outcome": v.outcome})
+
+
+def _day_matches(f: FollowUp, today: date, due: date | None, doj: date, cal) -> bool:
+    if f.days_before_doj is not None:
+        return any(cal.on_or_before(doj - timedelta(days=n)) == today for n in f.days_before_doj)
+    if due is None:
+        return False  # counted from the first message, which goes on the due date
+    if f.on_due:
+        return today == due
+    if f.days_after_sent is not None:
+        return any(cal.on_or_after(due + timedelta(days=n)) == today for n in f.days_after_sent)
+    if f.every_days is not None:
+        last = (today - due).days // f.every_days + 1
+        return any(
+            cal.on_or_after(due + timedelta(days=k * f.every_days)) == today
+            for k in range(1, last + 1)
+        )
+    return False
+
+
+# ---- the sweep -----------------------------------------------------------------
+
+
+@dataclass
+class PlanResult:
+    queued: list[int] = field(default_factory=list)  # outbox ids
+    unresolved: list[str] = field(default_factory=list)  # "j12 ONB-007 mentor"
+    disabled: bool = False
+    rescheduled: list[int] = field(default_factory=list)  # lost Cloud Tasks re-made
+    steps_scheduled: list[str] = field(default_factory=list)  # fixed-time steps booked
+    steps_run: dict[str, str] = field(default_factory=dict)  # run by the sweep (late)
+
+
+def plan_reminders(
+    s: Session,
+    planner: Planner,
+    settings: Settings,
+    now: datetime,
+    *,
+    joiner_id: int | None = None,
+) -> PlanResult:
+    """Queue every reminder due now. Does not commit; call schedule_queued after."""
+    result = PlanResult()
+    if not settings.enabled:
+        result.disabled = True
+        return result
+    today = now.astimezone(IST).date()
+    q = (
+        select(Joiner)
+        .options(selectinload(Joiner.tasks))
+        .where(Joiner.status == JoinerStatus.ACTIVE)
+        .order_by(Joiner.id)
+    )
+    if joiner_id is not None:
+        q = q.where(Joiner.id == joiner_id)
+    codes = {t.code: t for t in planner.catalog.active}
+    for j in s.scalars(q):
+        for inst in j.tasks:
+            task = codes.get(inst.task_code)
+            if task is None or not inst.applicable:
+                continue
+            due = reminders_due(
+                task,
+                _view(inst),
+                doj=j.doj,
+                now=now,
+                cal=planner.calendar,
+                rules=planner.catalog.rules,
+                reminder_time=settings.reminder_time,
+            )
+            for r in due:
+                _queue(s, j, inst, task, r, today, now, settings, result)
+    return result
+
+
+def _queue(s, j: Joiner, inst: TaskInstance, task: Task, r: Reminder, today, now, settings, res):
+    for role in dict.fromkeys(r.roles):  # keep order, drop repeats
+        if role in NOT_MESSAGED or role not in PERSON_ROLES:
+            continue
+        to = recipients(s, j, role, today, settings)
+        if not to:
+            res.unresolved.append(f"j{j.id} {task.code} {role}")
+            continue
+        for rc in to:
+            subject, body = message_text(task, j, r, rc.audience)
+            row = enqueue(
+                s,
+                key=f"j{j.id}|{task.code}|{r.kind}|{r.ref}|{rc.address.lower()}",
+                channel=rc.channel,
+                audience=rc.audience,
+                recipient=rc.address,
+                payload={
+                    "subject": subject,
+                    "body": body,
+                    "task": task.code,
+                    "kind": r.kind,
+                    "severity": r.severity.value,
+                    "role": role,
+                },
+                send_after=now,
+                actor=ACTOR,
+                joiner_id=j.id,
+                task_instance_id=inst.id,
+            )
+            if row is not None:
+                res.queued.append(row.id)
+
+
+def schedule_queued(s: Session, queue: TaskQueue, ids: Iterable[int]) -> None:
+    """After the rows are committed: one Cloud Task each, then record the task names."""
+    for oid in ids:
+        row = s.get(Outbox, oid)
+        if row is not None and row.cloud_task_name is None:
+            schedule(queue, row)
+    s.commit()
+
+
+def run_sweep(
+    s: Session,
+    planner: Planner,
+    settings: Settings,
+    queue: TaskQueue,
+    now: datetime,
+    *,
+    joiner_id: int | None = None,
+) -> PlanResult:
+    result = plan_reminders(s, planner, settings, now, joiner_id=joiner_id)
+    if result.unresolved:
+        audit(s, ACTOR, "sweep", now.isoformat(), "unresolved", {"missing": result.unresolved})
+    s.commit()
+    schedule_queued(s, queue, result.queued)
+    if not result.disabled:
+        steps = sweep_steps(s, planner, settings, queue, now)
+        result.steps_scheduled, result.steps_run = steps.scheduled, steps.ran
+        schedule_queued(s, queue, steps.outbox_ids)
+        result.queued += steps.outbox_ids
+        result.rescheduled = reschedule_stale(s, queue, now)
+    return result
+
+
+def reschedule_stale(s: Session, queue: TaskQueue, now: datetime) -> list[int]:
+    """Give pending rows whose send time passed STALE_AFTER ago a new Cloud Task."""
+    done = []
+    for row in due_pending(s, now - STALE_AFTER):
+        name = task_name(row.id, now)
+        if queue.schedule(name, dispatch_path(row.id), now):
+            row.cloud_task_name = name
+            done.append(row.id)
+    if done:
+        audit(s, ACTOR, "sweep", now.isoformat(), "rescheduled", {"outbox_ids": done})
+    s.commit()
+    return done
+
+
+def _view(inst: TaskInstance) -> TaskView:
+    return TaskView(inst.due_on, inst.status, inst.outcome, inst.outcome_at, inst.session_at)
+
+
+# ---- wording (the ADK agent will write the real text later) --------------------
+
+_PREFIX = {Severity.NORMAL: "Reminder", Severity.URGENT: "Urgent", Severity.SERIOUS: "Serious"}
+
+
+def message_text(task: Task, j: Joiner, r: Reminder, audience: Audience) -> tuple[str, str]:
+    subject = f"{_PREFIX[r.severity]}: {task.name}"
+    whose = "" if audience == Audience.JOINER else f" for {j.name}"
+    d = r.detail
+    due = d.get("due_on")
+    if r.kind == "escalation:on_due":
+        body = f"'{task.name}'{whose} is due today ({due:%d %b %Y})."
+    elif r.kind.startswith("escalation:"):
+        n = d["days_late"]
+        body = (
+            f"'{task.name}'{whose} was due on {due:%d %b %Y} and is "
+            f"{n} working day{'s' if n != 1 else ''} late."
+        )
+    elif "outcome" in d:
+        body = f"{j.name} answered '{d['outcome']}' on '{task.name}'. Please act on it."
+    elif "session_at" in d:
+        body = f"'{task.name}'{whose} starts at {d['session_at'].astimezone(IST):%H:%M} IST."
+    else:
+        body = f"'{task.name}'{whose} is still open." + (
+            f" It was due on {due:%d %b %Y}." if due and due < _ref_date(r) else ""
+        )
+    return subject, body
+
+
+def _ref_date(r: Reminder) -> date:
+    return date.fromisoformat(r.ref[:10])

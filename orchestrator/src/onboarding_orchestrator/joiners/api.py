@@ -16,7 +16,13 @@ from ..catalog import catalog_version, get_catalog
 from ..db import Joiner, JoinerStatus, get_session
 from ..engine import Assessment, Summary, load_calendar
 from . import service
-from .schemas import JoinerCreate, JoinerUpdate, TaskStatusUpdate
+from .schemas import (
+    JoinerCreate,
+    JoinerUpdate,
+    TaskOutcomeUpdate,
+    TaskSessionUpdate,
+    TaskStatusUpdate,
+)
 from .service import Conflict, Invalid, NotFound, Planner
 
 router = APIRouter(prefix="/api/joiners", tags=["joiners"])
@@ -135,6 +141,42 @@ def set_task(
         "completed_on": inst.completed_on,
         "completed_by": inst.completed_by,
     }
+
+
+@router.put("/{joiner_id}/tasks/{code}/outcome")
+def set_outcome(
+    joiner_id: int,
+    code: str,
+    body: TaskOutcomeUpdate,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+) -> dict[str, Any]:
+    """Record a task's answer. Its alerts are queued by the next reminder sweep
+    (POST /jobs/sweep, every few minutes)."""
+    try:
+        inst = service.set_task_outcome(s, joiner_id, code, body.outcome, planner, ACTOR)
+    except (NotFound, Invalid) as e:
+        raise _errors(e) from e
+    return {
+        "joiner_id": joiner_id,
+        "code": inst.task_code,
+        "outcome": inst.outcome,
+        "outcome_at": inst.outcome_at,
+    }
+
+
+@router.put("/{joiner_id}/tasks/{code}/session")
+def set_session(
+    joiner_id: int,
+    code: str,
+    body: TaskSessionUpdate,
+    s: Session = Depends(get_session),
+) -> dict[str, Any]:
+    try:
+        inst = service.set_task_session(s, joiner_id, code, body.starts_at, ACTOR)
+    except (NotFound, Invalid) as e:
+        raise _errors(e) from e
+    return {"joiner_id": joiner_id, "code": inst.task_code, "session_at": inst.session_at}
 
 
 @router.get("/{joiner_id}/audit")

@@ -112,12 +112,19 @@ enqueued for its `send_after` time, named after the key, so a second enqueue is 
 for fixed-time steps (8:00 welcome, 9:30 laptop check). Each run checks its once-only flag first.
 
 **D. Dispatch (`/tasks/dispatch/{id}`):**
-1. Return straight away if the row is already sent (safe to run twice).
-2. If `ONBOARDING_ENABLED` is off, or the joiner isn't on the pilot allowlist, stop and log.
-3. Quiet hours (8 PM to 9 AM) or the joiner's 3-a-day limit reached: re-enqueue for the next allowed slot.
-4. If `ONBOARDING_SEND_ENABLED` is off (shadow mode), log what would be sent and stop.
-5. Send through the Google API as the service account, write the message log, mark the row sent.
-6. On failure, Cloud Tasks retries with backoff; after the last try the row is `failed` and HR is alerted.
+1. Return straight away if the row is already finished (safe to run twice). A row left in `sending`
+   (the instance died mid-send) becomes `failed` for HR to check; it is never resent blindly.
+2. If `ONBOARDING_ENABLED` is off, leave the row pending (the sweep picks it up later). If the joiner
+   is no longer active, the row is `cancelled`.
+3. Messages **to the joiner** only: quiet hours (8 PM to 9 AM) or the 3-a-day limit reached:
+   re-enqueue for the next allowed slot. A per-joiner lock keeps the count right when two go at once.
+4. If `ONBOARDING_SEND_ENABLED` is off (shadow mode), log what would be sent (`shadowed`) and stop.
+   Shadow mode covers every joiner, and shadowed rows count toward the daily limit.
+5. Sending is on but the joiner isn't in the pilot (`pilot` flag or the allowlist): `skipped`.
+6. Mark the row `sending` and commit, then send, write the message log, mark it `sent`.
+7. A definite provider error: back to pending and answer 503, so Cloud Tasks retries with backoff;
+   after `DISPATCH_MAX_ATTEMPTS` the row is `failed` and HR is alerted. An unclear error (timeout)
+   is `failed` at once, because we can't tell whether it was sent.
 
 The sweep also picks up any row that is overdue but not sent, as a safety net.
 

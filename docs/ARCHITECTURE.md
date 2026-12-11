@@ -70,15 +70,18 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 
 | Route | Called by | Auth | Purpose |
 |---|---|---|---|
-| `POST /jobs/sweep` | Cloud Scheduler (e.g. every 15 min, working hours) | OIDC | Evaluate open tasks: due dates, health, escalation; write outbox rows; enqueue Cloud Tasks |
+| `POST /jobs/sweep` | Cloud Scheduler (every 5 min) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
 | `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day | OIDC | Build the report (summary text from the agent) and send it |
 | `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (8:00 welcome, 9:30 laptop check, 4:00 PM checklist) |
 | `POST /tasks/dispatch/{outbox_id}` | Cloud Tasks | OIDC | Send one outbox message after the safety checks |
-| `POST /chat/actions` | 1:1 Chat router (card buttons with `app=onboarding`) | router auth (TBC) | `ob_approve`, `ob_hold`, `ob_reject`, `ob_edit`, `ob_yes`, `ob_no`, `ob_match`, `ob_mismatch`, `ob_done` |
+| `POST /chat/actions` | 1:1 Chat router (card buttons with `app=onboarding`) | OIDC, only `CHAT_ROUTER_SERVICE_ACCOUNT` | Raw Chat add-on click event (as the HR agent gets it); the answer replaces the card. `ob_approve` / `ob_hold` / `ob_reject` decide an approval (only a person holding the approver role); `ob_yes` / `ob_no` / `ob_match` / `ob_mismatch` record a task answer; `ob_done` completes a task; `ob_edit` waits for the agent. The router's allowlist for `onboarding` must list the same `fn` names |
+| `/api/approvals` | Dashboard | Google sign-in (step 5) | Pending approvals (incl. on hold); `POST /{id}/decision` approve / hold / reject |
 | `POST /chat/peer` (TBC) | Router, through `PEER_MESSAGE_URLS` | router auth (TBC) | @mentions of the onboarding assistant |
 | `POST /events` | Pub/Sub push (Workspace Events) | OIDC | Joiner replies in Chat → reply agent → answer or route |
 | `GET /` dashboard | HR (secondary view) | Google sign-in (IAP or OAuth) | Every joiner, every step, late items |
 | `GET /healthz` | Cloud Run | none | Liveness |
+| `/api/joiners` (+ `/{id}/tasks/{code}`, `/outcome`, `/session`, `/people`) | Dashboard | Google sign-in (step 5) | Joiners, task status, answers, session times; `manager_id`, `mentor_id` ... assign people; `/people` lists who fills each role and what is `missing` |
+| `/api/people` | Dashboard | Google sign-in (step 5) | Staff: name, email, Chat ID, fixed roles (`pratishtha`, `akash` ...). Chat ID set = messages by Chat |
 
 ### 2.2 Service 2: `onboarding-agent` (Google ADK + Gemini on Vertex)
 - Model `gemini-3.5-flash-lite` on Vertex AI, using the service's own service account (no API key).
@@ -103,13 +106,35 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 **A. New joiner:** HR adds the joiner (dashboard, or a sync from the master sheet). The orchestrator
 creates the task instances and due dates and writes an audit event. Nothing is sent yet.
 
-**B. Sweep (Cloud Scheduler → `/jobs/sweep`):** for each open task the engine returns Actions. Each
-Action is written to the outbox with a **unique key** (once-only flag), for example
-`j42|ONB-010|reminder|2026-12-28`. A duplicate key is ignored. For each new row a Cloud Task is
-enqueued for its `send_after` time, named after the key, so a second enqueue is rejected too.
+**B. Sweep (Cloud Scheduler → `/jobs/sweep`, `messaging/reminders.py`):** for each active joiner and
+each open, applicable task, work out what is due *now* from `rules.escalation` (RULE-02: owner on the
+due date, + Pratishtha at 1 working day late, Pratishtha + Shweta at 2+) and the task's `follow_up`
+list in `config/tasks.yaml` (days after sent, days before joining, on the due date, every N days,
+before a booked session, on an answer). Each message is written to the outbox with a **unique key**
+(once-only flag), for example `j42|ONB-002|follow_up:0:days_after_sent|2026-12-08|joiner@gmail.com`.
+A duplicate key is ignored. For each new row a Cloud Task is enqueued for its `send_after` time,
+named after the row and time, so a second enqueue is rejected too.
 
-**C. Exact times (Cloud Tasks → `/tasks/run`):** when a joiner is created, Cloud Tasks are scheduled
-for fixed-time steps (8:00 welcome, 9:30 laptop check). Each run checks its once-only flag first.
+- Day-based reminders are queued from `REMINDER_TIME` (10:00 IST); a missed day is not caught up.
+- Recipients: the joiner by email (personal, work email from the joining date); per-joiner people
+  from `joiners.*_id`; fixed staff from `people.roles`, falling back to `EMAIL_<ROLE>`. Staff with a
+  `chat_user_id` get Chat, others email. A role nobody fills is listed as `unresolved` and audited.
+- Answers come from `PUT /api/joiners/{id}/tasks/{code}/outcome` (one of the task's `outcomes`) and
+  session times from `PUT .../session`; the next sweep sends their alerts and reminders.
+
+**C. Exact times (Cloud Tasks → `/tasks/run/{joiner}/{code}?at=`, `messaging/steps.py`):** the
+sweep books a Cloud Task for each fixed-time step (tasks with a `time`: ONB-016 welcome 08:00, ONB-017
+laptop check 09:30, ONB-038 checklist 16:00) up to 36 hours ahead, and runs a step itself if its
+time has passed (a lost Cloud Task). Each run:
+1. Does nothing if the step no longer matches (joiner not active, task done, or `at` is no longer
+   the planned time because the joining date moved), and runs once (`job_runs` row).
+2. More than 2 hours late it is recorded as `missed` and not sent.
+3. `agent_does_it`: queue the message to the joiner; a task waiting for an answer (`outcomes`) becomes
+   `in_progress`, any other `completed`. `agent_prepares_person_approves`: the joiner's message is a
+   draft in `approvals`, the approver gets a review message, the task is `waiting_for_approval`.
+
+Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only while
+`FIXED_TIME_EXEMPT=true` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
 
 **D. Dispatch (`/tasks/dispatch/{id}`):**
 1. Return straight away if the row is already finished (safe to run twice). A row left in `sending`
@@ -126,7 +151,8 @@ for fixed-time steps (8:00 welcome, 9:30 laptop check). Each run checks its once
    after `DISPATCH_MAX_ATTEMPTS` the row is `failed` and HR is alerted. An unclear error (timeout)
    is `failed` at once, because we can't tell whether it was sent.
 
-The sweep also picks up any row that is overdue but not sent, as a safety net.
+The sweep also picks up any row still pending 10 minutes after its send time (a lost Cloud Task)
+and gives it a new Cloud Task, as a safety net.
 
 **E. Approval (Chat card):**
 1. The orchestrator calls `drafter` and gets `{subject, body}`.
@@ -154,13 +180,14 @@ joiners         id, name, emp_code, offer_accepted_on, doj, work_mode,
                 manager_id, mentor_id, domain_owner_id, recruiter_id,
                 hr_buddy_id, work_buddy_id, laptop_type, seat, pilot (bool), status
 task_instances  id, joiner_id, task_code, catalog_version, applicable, due_on,
-                status, completed_at, completed_by, approval_status
+                status, completed_at, completed_by, approval_status,
+                outcome, outcome_at, session_at
                 UNIQUE (joiner_id, task_code)
 approvals       id, task_instance_id, approver_id, kind, draft JSONB, card_message_id,
                 decision, decided_by, decided_at
 outbox          id, idempotency_key UNIQUE, joiner_id, task_instance_id, channel,
                 recipient, payload JSONB, send_after, status, attempts, last_error,
-                cloud_task_name, sent_at
+                cloud_task_name, sent_at, audience, exempt
 message_log     id, outbox_id, joiner_id, channel, recipient, sent_at, shadow (bool)
 ai_calls        id, agent, input_hash, output JSONB, scope, valid (bool), latency_ms, at
 audit_log       id, at, actor, entity, entity_id, event, data JSONB
@@ -179,10 +206,24 @@ Schema changes go through Alembic migrations.
 |---|---|
 | Gmail send | joining pack, reminders, reports |
 | Calendar | session invites, calls |
-| Chat | cards and messages through the HR Assistant app; adding joiners to spaces |
+| Chat | adding joiners to spaces only. Messages and cards go as the HR Assistant app (`CHAT_APP_SA`, see Sending below) |
 | Drive | photo folder, background-check report, documents |
 | Admin Directory | job title, manager, team (ONB-027) |
 | **Sheets (to confirm)** | Resource Management, anniversary, birthday and order sheets (ONB-014, 027, 036). Not in the review's list; Drive scope alone may not be enough for cell updates. |
+
+**Sending (`orchestrator/clients/`, used when `USE_STUB_CLIENTS=false`).** No key files: every
+credential comes from the Cloud Run service account.
+
+| Channel | How | Needs |
+|---|---|---|
+| Gmail (`gmail.py`) | Delegation through `WORKSPACE_SERVICE_ACCOUNT_EMAIL`, acting as `WORKSPACE_IMPERSONATE_USER`; the JWT is signed by the IAM API | runtime SA: Token Creator on the delegation SA; Admin console: its client id allowed `gmail.send` |
+| Chat (`chat.py`) | Impersonate `CHAT_APP_SA` with `chat.bot` only (as the HR agent does) and post in the app's DM with `people.chat_user_id` | runtime SA: Token Creator on `CHAT_APP_SA`; each staff member has added the HR Assistant app |
+| Cloud Tasks (`cloud_tasks.py`) | Runtime SA; each task carries an OIDC token for `INVOKER_SERVICE_ACCOUNT` | runtime SA: `cloudtasks.enqueuer`, Service Account User on the invoker |
+
+Errors: 429 and 5xx are retried by Cloud Tasks; other 4xx (bad address, app not added) fail the
+row at once. A Chat message has a client id derived from its outbox key, so a repeat is answered
+409 and counted as sent. A Gmail call that may have gone through (read timeout) is `failed`, never resent.
+Chat cards with buttons come with approvals.
 
 **Flags (all off by default):**
 

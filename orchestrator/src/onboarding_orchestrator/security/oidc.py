@@ -33,8 +33,13 @@ def _verify_token(token: str, audience: str) -> dict[str, Any]:
     )
 
 
-def verify_bearer(authorization: str | None, settings: Settings) -> tuple[bool, str]:
-    """Return (ok, reason)."""
+def verify_bearer(
+    authorization: str | None,
+    settings: Settings,
+    allowed: tuple[str, ...] | None = None,
+) -> tuple[bool, str]:
+    """Return (ok, reason). `allowed`: caller service accounts (default: the invoker's)."""
+    allowed = settings.allowed_callers if allowed is None else allowed
     raw = authorization or ""
     token = raw[7:].strip() if raw[:7].lower() == "bearer " else ""
 
@@ -60,7 +65,7 @@ def verify_bearer(authorization: str | None, settings: Settings) -> tuple[bool, 
         return False, "token did not verify for any configured audience"
     if claims.get("iss") not in GOOGLE_ISSUERS:
         return False, f"unexpected issuer {claims.get('iss')!r}"
-    if settings.allowed_callers and claims.get("email") not in settings.allowed_callers:
+    if allowed and claims.get("email") not in allowed:
         return False, f"caller {claims.get('email')!r} not allowed"
     return True, "ok"
 
@@ -68,6 +73,19 @@ def verify_bearer(authorization: str | None, settings: Settings) -> tuple[bool, 
 def require_oidc(request: Request, settings: Settings = Depends(get_settings)) -> None:
     """FastAPI dependency for /jobs/*, /tasks/* and /events."""
     ok, reason = verify_bearer(request.headers.get("Authorization"), settings)
+    if not ok:
+        log.warning("rejected %s: %s", request.url.path, reason)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")
+
+
+def require_router_oidc(request: Request, settings: Settings = Depends(get_settings)) -> None:
+    """FastAPI dependency for /chat/actions: only the 1:1 router's service account."""
+    if not settings.chat_router_callers and not settings.allow_unauthenticated_dev:
+        log.warning("rejected %s: CHAT_ROUTER_SERVICE_ACCOUNT not configured", request.url.path)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")
+    ok, reason = verify_bearer(
+        request.headers.get("Authorization"), settings, settings.chat_router_callers
+    )
     if not ok:
         log.warning("rejected %s: %s", request.url.path, reason)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")

@@ -30,6 +30,7 @@ def enqueue(
     actor: str,
     joiner_id: int | None = None,
     task_instance_id: int | None = None,
+    exempt: bool = False,
 ) -> Outbox | None:
     """Add a message; return the new row, or None if the key is already there.
 
@@ -53,6 +54,7 @@ def enqueue(
             recipient=recipient.strip(),
             payload=payload,
             send_after=send_after,
+            exempt=exempt,
         )
         .on_conflict_do_nothing(index_elements=["idempotency_key"])
         .returning(Outbox.id)

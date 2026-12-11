@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -40,6 +40,13 @@ class JoinerCreate(_Strict):
     laptop_type: Text | None = None
     seat: Text | None = None
     pilot: bool = False
+    # Who looks after this joiner: ids from /api/people (null = not assigned yet).
+    manager_id: int | None = None
+    mentor_id: int | None = None
+    domain_owner_id: int | None = None
+    recruiter_id: int | None = None
+    hr_buddy_id: int | None = None
+    work_buddy_id: int | None = None
 
 
 # Fields that may not be cleared with null (the database needs a value).
@@ -79,6 +86,13 @@ class JoinerUpdate(_Strict):
     seat: Text | None = None
     pilot: bool | None = None
     status: JoinerStatus | None = None
+    # Who looks after this joiner: ids from /api/people (null = not assigned yet).
+    manager_id: int | None = None
+    mentor_id: int | None = None
+    domain_owner_id: int | None = None
+    recruiter_id: int | None = None
+    hr_buddy_id: int | None = None
+    work_buddy_id: int | None = None
 
     @model_validator(mode="after")
     def _required_not_null(self) -> JoinerUpdate:
@@ -94,4 +108,14 @@ class TaskStatusUpdate(_Strict):
     status: TaskStatus
     completed_on: date | None = Field(
         default=None, description="Only with status 'completed'; defaults to today (IST)."
+    )
+
+
+class TaskOutcomeUpdate(_Strict):
+    outcome: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class TaskSessionUpdate(_Strict):
+    starts_at: datetime | None = Field(
+        description="Start with a time zone, e.g. 2027-01-04T11:00:00+05:30; null clears it."
     )

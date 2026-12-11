@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from ..catalog import Catalog
-from ..db import AuditLog, Joiner, JoinerStatus, TaskInstance
+from ..db import AuditLog, Joiner, JoinerStatus, Person, TaskInstance
 from ..engine import (
     Assessment,
     JoinerProfile,
@@ -30,6 +30,7 @@ from ..engine import (
     due_date,
     summarize,
 )
+from ..people.roles import JOINER_PEOPLE
 from .schemas import JoinerCreate, JoinerUpdate
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -96,6 +97,7 @@ def list_joiners(s: Session, status: JoinerStatus | None = None) -> list[Joiner]
 
 def create_joiner(s: Session, data: JoinerCreate, planner: Planner, actor: str) -> Joiner:
     _check_dates(data.offer_accepted_on, data.doj)
+    check_assignments(s, data.model_dump())
     taken = s.scalar(
         select(Joiner.id).where(
             func.lower(Joiner.personal_email) == data.personal_email.lower(),
@@ -121,6 +123,7 @@ def update_joiner(
     changes = patch.model_dump(exclude_unset=True)
     before = {k: getattr(j, k) for k in changes}
     _check_dates(changes.get("offer_accepted_on", j.offer_accepted_on), changes.get("doj", j.doj))
+    check_assignments(s, changes)
     for k, v in changes.items():
         setattr(j, k, v)
     _flush(s)
@@ -176,11 +179,7 @@ def set_task_status(
     actor: str,
 ) -> TaskInstance:
     j = get_joiner(s, joiner_id)
-    inst = next((t for t in j.tasks if t.task_code == code.upper()), None)
-    if inst is None:
-        raise NotFound(f"{code} is not planned for joiner {joiner_id}")
-    if not inst.applicable:
-        raise Invalid(f"{inst.task_code} does not apply to this joiner")
+    inst = _instance(j, code)
     if status == TaskStatus.COMPLETED:
         completed_on = completed_on or today_ist()
         if completed_on < j.offer_accepted_on:
@@ -214,6 +213,70 @@ def set_task_status(
     return inst
 
 
+def _instance(j: Joiner, code: str) -> TaskInstance:
+    inst = next((t for t in j.tasks if t.task_code == code.upper()), None)
+    if inst is None:
+        raise NotFound(f"{code} is not planned for joiner {j.id}")
+    if not inst.applicable:
+        raise Invalid(f"{inst.task_code} does not apply to this joiner")
+    return inst
+
+
+def set_task_outcome(
+    s: Session, joiner_id: int, code: str, outcome: str, planner: Planner, actor: str
+) -> TaskInstance:
+    """Record the answer a task got (e.g. the laptop arrived: yes / no). The reminder
+    planner sends the task's on_outcome follow-ups from it."""
+    j = get_joiner(s, joiner_id)
+    inst = _instance(j, code)
+    allowed = planner.catalog.get(inst.task_code).outcomes
+    if outcome not in allowed:
+        raise Invalid(f"{inst.task_code} answers are {list(allowed) or 'none'}, not {outcome!r}")
+    if inst.outcome == outcome:
+        return inst  # same answer again: keep its time, so alerts are not repeated
+    before = inst.outcome
+    inst.outcome, inst.outcome_at = outcome, datetime.now(IST)
+    _flush(s)
+    audit(
+        s,
+        actor,
+        "task_instance",
+        inst.id,
+        "outcome_recorded",
+        {"joiner_id": j.id, "code": inst.task_code, "from": before, "to": outcome},
+    )
+    return inst
+
+
+def set_task_session(
+    s: Session, joiner_id: int, code: str, starts_at: datetime | None, actor: str
+) -> TaskInstance:
+    """Record (or clear, with None) when the task's calendar session starts."""
+    if starts_at is not None and starts_at.tzinfo is None:
+        raise Invalid("starts_at needs a time zone, e.g. 2027-01-04T11:00:00+05:30")
+    j = get_joiner(s, joiner_id)
+    inst = _instance(j, code)
+    if inst.session_at == starts_at:
+        return inst
+    before = inst.session_at
+    inst.session_at = starts_at
+    _flush(s)
+    audit(
+        s,
+        actor,
+        "task_instance",
+        inst.id,
+        "session_set",
+        {
+            "joiner_id": j.id,
+            "code": inst.task_code,
+            "from": before and before.isoformat(),
+            "to": starts_at and starts_at.isoformat(),
+        },
+    )
+    return inst
+
+
 def assess(j: Joiner, planner: Planner, today: date) -> tuple[list[Assessment], Summary]:
     states = {
         t.task_code: TaskState(t.status, t.completed_on)
@@ -238,6 +301,14 @@ def audit_trail(s: Session, joiner_id: int) -> list[AuditLog]:
         .order_by(AuditLog.at, AuditLog.id)
     )
     return list(s.scalars(q))
+
+
+def check_assignments(s: Session, values: dict[str, Any]) -> None:
+    """The joiner's manager_id, mentor_id ... must name existing people."""
+    for col in JOINER_PEOPLE.values():
+        pid = values.get(col)
+        if pid is not None and s.get(Person, pid) is None:
+            raise Invalid(f"{col} {pid}: no such person; add them with POST /api/people")
 
 
 def _check_dates(offer: date, doj: date) -> None:

@@ -39,6 +39,14 @@ class Settings:
     quiet_start: time = time(20, 0)
     quiet_end: time = time(9, 0)
     max_attempts: int = 5
+    # Fixed-time day-one steps skip quiet hours and the daily cap (HR to confirm:
+    # Open Questions #2 and #3). Off: the 8:00 welcome waits until 9:00.
+    fixed_time_exempt: bool = False
+    # Day-based reminders (due today, 1 day late...) are queued from this time (IST).
+    reminder_time: time = time(10, 0)
+    # Fixed staff from EMAIL_<ROLE> (e.g. EMAIL_PRATISHTHA), used when the people
+    # table has nobody with that role. Pairs of (role, email).
+    staff_emails: tuple[tuple[str, str], ...] = ()
 
     # Inbound auth: Cloud Tasks / Scheduler / Pub/Sub send an OIDC token
     oidc_audiences: tuple[str, ...] = ()
@@ -46,6 +54,27 @@ class Settings:
     allow_unauthenticated_dev: bool = False  # local only, never in production
 
     use_stub_clients: bool = True
+
+    # Real clients (USE_STUB_CLIENTS=false); see clients/google_auth.py
+    gcp_project: str = ""  # GOOGLE_CLOUD_PROJECT
+    tasks_location: str = "asia-south1"  # CLOUD_TASKS_LOCATION
+    tasks_queue: str = "onboarding"  # CLOUD_TASKS_QUEUE
+    orchestrator_url: str = ""  # ORCHESTRATOR_URL: Cloud Tasks call this service here
+    workspace_sa: str = ""  # WORKSPACE_SERVICE_ACCOUNT_EMAIL: domain-wide delegation
+    mail_from: str = ""  # WORKSPACE_IMPERSONATE_USER: the HR mailbox mail comes from
+    mail_from_name: str = "BigStep HR"  # MAIL_FROM_NAME
+    chat_app_sa: str = ""  # CHAT_APP_SA: the HR Assistant Chat app's service account
+
+    # Shared Chat app and the 1:1 router (docs/ARCHITECTURE.md, /chat/actions)
+    chat_router_url: str = ""  # CHAT_ROUTER_URL: the router's /chat; card buttons point here
+    chat_router_callers: tuple[str, ...] = ()  # CHAT_ROUTER_SERVICE_ACCOUNT: who may call us
+    chat_app_id: str = "onboarding"  # CHAT_APP_ID: buttons carry app=<this>
+
+    def require(self, *names: str) -> None:
+        """Fail at start-up, naming what is missing, rather than at the first send."""
+        missing = [n for n in names if not getattr(self, n)]
+        if missing:
+            raise RuntimeError("USE_STUB_CLIENTS=false needs these settings: " + ", ".join(missing))
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -57,10 +86,28 @@ class Settings:
             quiet_start=_time("QUIET_HOURS_START", "20:00"),
             quiet_end=_time("QUIET_HOURS_END", "09:00"),
             max_attempts=int(os.environ.get("DISPATCH_MAX_ATTEMPTS") or 5),
+            fixed_time_exempt=_bool("FIXED_TIME_EXEMPT"),
+            reminder_time=_time("REMINDER_TIME", "10:00"),
+            staff_emails=tuple(
+                (k.removeprefix("EMAIL_").lower(), v.strip())
+                for k, v in sorted(os.environ.items())
+                if k.startswith("EMAIL_") and v.strip()
+            ),
             oidc_audiences=_list("ORCHESTRATOR_OIDC_AUDIENCE"),
             allowed_callers=_list("INVOKER_SERVICE_ACCOUNT"),
             allow_unauthenticated_dev=_bool("ALLOW_UNAUTHENTICATED_DEV"),
             use_stub_clients=_bool("USE_STUB_CLIENTS", default=True),
+            gcp_project=os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip(),
+            tasks_location=os.environ.get("CLOUD_TASKS_LOCATION", "").strip() or "asia-south1",
+            tasks_queue=os.environ.get("CLOUD_TASKS_QUEUE", "").strip() or "onboarding",
+            orchestrator_url=os.environ.get("ORCHESTRATOR_URL", "").strip(),
+            workspace_sa=os.environ.get("WORKSPACE_SERVICE_ACCOUNT_EMAIL", "").strip(),
+            mail_from=os.environ.get("WORKSPACE_IMPERSONATE_USER", "").strip(),
+            mail_from_name=os.environ.get("MAIL_FROM_NAME", "").strip() or "BigStep HR",
+            chat_app_sa=os.environ.get("CHAT_APP_SA", "").strip(),
+            chat_router_url=os.environ.get("CHAT_ROUTER_URL", "").strip(),
+            chat_router_callers=_list("CHAT_ROUTER_SERVICE_ACCOUNT"),
+            chat_app_id=os.environ.get("CHAT_APP_ID", "").strip() or "onboarding",
         )
 
 

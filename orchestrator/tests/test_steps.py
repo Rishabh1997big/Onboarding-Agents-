@@ -1,0 +1,210 @@
+"""Fixed-time day-one steps (flow C) for the example joiner, joining Monday 4 Jan 2027."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from onboarding_orchestrator.clients import StubSender, StubTaskQueue, get_sender, get_task_queue
+from onboarding_orchestrator.db import (
+    Approval,
+    Audience,
+    JobRun,
+    Outbox,
+    OutboxStatus,
+    TaskInstance,
+    get_db,
+)
+from onboarding_orchestrator.engine import TaskStatus
+from onboarding_orchestrator.joiners import service
+from onboarding_orchestrator.joiners.api import get_planner
+from onboarding_orchestrator.joiners.schemas import JoinerUpdate
+from onboarding_orchestrator.main import app
+from onboarding_orchestrator.messaging.dispatcher import dispatch, get_now
+from onboarding_orchestrator.messaging.policy import IST
+from onboarding_orchestrator.messaging.reminders import run_sweep
+from onboarding_orchestrator.messaging.steps import run_name, run_step, step_at
+from onboarding_orchestrator.settings import Settings, get_settings
+
+from .test_db import example
+
+JOINER_EMAIL = "example.joiner@gmail.com"
+ON = Settings(enabled=True, staff_emails=(("pratishtha", "pratishtha@bigsteptech.com"),))
+
+
+def jan4(h: int, m: int = 0) -> datetime:
+    return datetime(2027, 1, 4, h, m, tzinfo=IST)
+
+
+@pytest.fixture
+def joiner(db, planner):
+    return service.create_joiner(db, example(), planner, "test")
+
+
+def at_of(planner, code: str) -> int:
+    t = planner.catalog.get(code)
+    return int(step_at(t, date(2027, 1, 4)).timestamp())
+
+
+def run(db, planner, joiner, code, now, settings=ON):
+    return run_step(db, planner, settings, now, joiner.id, code, at_of(planner, code))
+
+
+def inst(db, joiner, code) -> TaskInstance:
+    db.expire_all()
+    return db.scalars(
+        select(TaskInstance).where(
+            TaskInstance.joiner_id == joiner.id, TaskInstance.task_code == code
+        )
+    ).one()
+
+
+def outbox(db, joiner, part: str) -> list[Outbox]:
+    rows = db.scalars(select(Outbox).where(Outbox.joiner_id == joiner.id)).all()
+    return [r for r in rows if part in r.idempotency_key]
+
+
+def test_step_times_follow_the_tracker(planner):
+    times = {
+        t.code: step_at(t, date(2027, 1, 4)).strftime("%H:%M")
+        for t in planner.catalog.active
+        if t.timing.time
+    }
+    assert times == {"ONB-016": "08:00", "ONB-017": "09:30", "ONB-038": "16:00"}
+
+
+def test_sweep_books_the_day_one_steps_once(db, planner, joiner):
+    queue = StubTaskQueue()
+    r = run_sweep(db, planner, ON, queue, datetime(2027, 1, 3, 10, 30, tzinfo=IST))
+    assert r.steps_scheduled == [
+        run_name(joiner.id, "ONB-016", jan4(8)),
+        run_name(joiner.id, "ONB-017", jan4(9, 30)),
+        run_name(joiner.id, "ONB-038", jan4(16)),
+    ]
+    path, when = queue.tasks[run_name(joiner.id, "ONB-016", jan4(8))]
+    assert (path, when) == (
+        f"/tasks/run/{joiner.id}/ONB-016?at={int(jan4(8).timestamp())}",
+        jan4(8),
+    )
+    again = run_sweep(db, planner, ON, queue, datetime(2027, 1, 3, 10, 35, tzinfo=IST))
+    assert again.steps_scheduled == []
+
+
+def test_welcome_is_sent_once_and_completes_the_task(db, planner, joiner):
+    r = run(db, planner, joiner, "ONB-016", jan4(8))
+    assert r.outcome == "ran"
+    [row] = outbox(db, joiner, "|ONB-016|step|")
+    assert (row.recipient, row.audience, row.exempt) == (JOINER_EMAIL, Audience.JOINER, True)
+    assert row.payload["subject"] == "Welcome to BigStep, Example!"
+    t = inst(db, joiner, "ONB-016")
+    assert (t.status, t.completed_on, t.completed_by) == (
+        TaskStatus.COMPLETED,
+        date(2027, 1, 4),
+        "agent",
+    )
+    assert run(db, planner, joiner, "ONB-016", jan4(8, 5)).outcome == "done"
+    assert len(outbox(db, joiner, "|ONB-016|step|")) == 1
+
+
+def test_laptop_check_waits_for_the_answer(db, planner, joiner):
+    assert run(db, planner, joiner, "ONB-017", jan4(9, 30)).outcome == "ran"
+    [row] = outbox(db, joiner, "|ONB-017|step|")
+    assert row.payload["answers"] == ["yes", "no"]
+    assert row.payload["answer_path"] == f"/api/joiners/{joiner.id}/tasks/ONB-017/outcome"
+    assert inst(db, joiner, "ONB-017").status == TaskStatus.IN_PROGRESS
+    assert run(db, planner, joiner, "ONB-017", jan4(9, 40)).outcome == "done"
+
+
+def test_checklist_is_drafted_for_pratishtha_first(db, planner, joiner):
+    assert run(db, planner, joiner, "ONB-038", jan4(16)).outcome == "ran"
+    t = inst(db, joiner, "ONB-038")
+    assert t.status == TaskStatus.WAITING_FOR_APPROVAL
+    [a] = db.scalars(select(Approval).where(Approval.task_instance_id == t.id)).all()
+    assert (a.kind, a.draft["to"], a.draft["subject"]) == (
+        "draft",
+        [JOINER_EMAIL],
+        "Your first-day checklist",
+    )
+    [review] = outbox(db, joiner, "|ONB-038|review|")
+    assert (review.recipient, review.audience, review.exempt) == (
+        "pratishtha@bigsteptech.com",
+        Audience.STAFF,
+        False,
+    )
+    assert review.payload["approval_id"] == a.id
+    assert outbox(db, joiner, "|ONB-038|step|") == []  # nothing to the joiner yet
+
+
+def test_moved_joining_date_makes_the_old_run_stale(db, planner, joiner):
+    service.update_joiner(db, joiner.id, JoinerUpdate(doj=date(2027, 1, 11)), planner, "test")
+    assert run(db, planner, joiner, "ONB-016", jan4(8)).outcome == "stale"
+
+
+def test_early_call_retries_and_late_one_is_missed(db, planner, joiner):
+    early = run(db, planner, joiner, "ONB-016", jan4(7, 50))
+    assert (early.outcome, early.retry) == ("early", True)
+    assert run(db, planner, joiner, "ONB-016", jan4(10, 1)).outcome == "missed"
+    assert outbox(db, joiner, "|ONB-016|") == []
+    assert db.scalars(select(JobRun.status).where(JobRun.job == "fixed_step")).all() == ["missed"]
+    assert run(db, planner, joiner, "ONB-016", jan4(10, 5)).outcome == "done"
+
+
+def test_nothing_while_disabled(db, planner, joiner):
+    assert run(db, planner, joiner, "ONB-016", jan4(8), Settings()).outcome == "disabled"
+
+
+def test_sweep_runs_a_step_whose_cloud_task_was_lost(db, planner, joiner):
+    r = run_sweep(db, planner, ON, StubTaskQueue(), jan4(8, 10))
+    assert r.steps_run[f"j{joiner.id} ONB-016"] == "ran"
+    assert len(outbox(db, joiner, "|ONB-016|step|")) == 1
+
+
+def test_no_due_day_reminder_for_a_fixed_time_step(db, planner, joiner):
+    run_sweep(db, planner, ON, StubTaskQueue(), jan4(10, 30))
+    assert outbox(db, joiner, "|ONB-038|escalation:on_due|") == []
+
+
+@pytest.mark.parametrize(("exempt_on", "outcome"), [(True, "sent"), (False, "deferred")])
+def test_welcome_at_8_needs_hr_to_allow_it(db, planner, joiner, exempt_on, outcome):
+    run(db, planner, joiner, "ONB-016", jan4(8))
+    db.commit()
+    [row] = outbox(db, joiner, "|ONB-016|step|")
+    live = Settings(
+        enabled=True, send_enabled=True, pilot_allowlist=("*",), fixed_time_exempt=exempt_on
+    )
+    r = dispatch(db, row.id, settings=live, sender=StubSender(), queue=StubTaskQueue(), now=jan4(8))
+    assert r.outcome == outcome
+    if outcome == "deferred":
+        db.expire_all()
+        assert db.get(Outbox, row.id).send_after == jan4(9)  # end of quiet hours
+        assert db.get(Outbox, row.id).status == OutboxStatus.PENDING
+
+
+def test_run_route(db, planner, joiner):
+    queue = StubTaskQueue()
+    dev = Settings(enabled=True, allow_unauthenticated_dev=True)
+    clock = {"now": jan4(7, 0)}
+    app.dependency_overrides.update(
+        {
+            get_db: lambda: db,
+            get_settings: lambda: dev,
+            get_planner: lambda: planner,
+            get_task_queue: lambda: queue,
+            get_sender: StubSender,
+            get_now: lambda: clock["now"],
+        }
+    )
+    try:
+        url = f"/tasks/run/{joiner.id}/ONB-016?at={at_of(planner, 'ONB-016')}"
+        c = TestClient(app)
+        assert c.post(url).status_code == 503  # an hour early
+        clock["now"] = jan4(8) + timedelta(seconds=5)
+        r = c.post(url)
+        assert (r.status_code, r.json()["outcome"], r.json()["queued"]) == (200, "ran", 1)
+        [row] = outbox(db, joiner, "|ONB-016|step|")
+        assert row.cloud_task_name in queue.tasks
+    finally:
+        app.dependency_overrides.clear()

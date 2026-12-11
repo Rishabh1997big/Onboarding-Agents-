@@ -313,6 +313,17 @@ def test_provider_error_retries_then_fails(db, joiner, queue):
     assert events(db, row) == ["queued", "send_error", "failed"]
 
 
+def test_permanent_error_fails_at_once(db, joiner, queue, sender):
+    sender.fail_with = SendError("chat: users/42 has no DM (app not added)", permanent=True)
+    row = add(db, joiner)
+    r = run(db, row, sender=sender, queue=queue)
+    assert (r.outcome, r.retry) == ("failed", False)
+    db.expire_all()
+    got = db.get(Outbox, row.id)
+    assert (got.status, got.attempts) == (OutboxStatus.FAILED, 1)
+    assert got.last_error.startswith("permanent: chat:")
+
+
 def test_failed_attempts_do_not_use_up_the_cap(db, joiner, queue, sender):
     flaky = StubSender(fail_with=SendError("nope"))
     for _ in range(3):

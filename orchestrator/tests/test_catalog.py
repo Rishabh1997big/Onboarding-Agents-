@@ -163,19 +163,33 @@ def _task(**over):
         "timing": {"anchor": "doj", "offset_days": 0, "basis": "pdf", "text": "x"},
         "to": ["new_joiner"],
         "agent_action": "x",
-        "escalation": "standard",
     }
     return base | over
 
 
+RULES = {
+    "escalation": {
+        "on_due": ["owner"],
+        "one_day_late": ["owner", "pratishtha"],
+        "two_days_late": ["pratishtha", "shweta"],
+    },
+    "serious_problem_to": ["shweta", "niranjan"],
+    "last_days_before_joining": {"enabled": False, "days_before_doj": 3, "note": "x"},
+}
+
+
+def _catalog(*tasks) -> dict:
+    return {"version": 1, "rules": RULES, "tasks": list(tasks)}
+
+
 def test_rejects_unknown_role():
     with pytest.raises(ValidationError, match="unknown owner"):
-        Catalog.model_validate({"version": 1, "tasks": [_task(owner="ceo")]})
+        Catalog.model_validate(_catalog(_task(owner="ceo")))
 
 
 def test_rejects_unknown_dependency():
     with pytest.raises(ValidationError, match="unknown tasks"):
-        Catalog.model_validate({"version": 1, "tasks": [_task(depends_on=["ONB-099"])]})
+        Catalog.model_validate(_catalog(_task(depends_on=["ONB-099"])))
 
 
 def test_rejects_dependency_cycle():
@@ -184,15 +198,134 @@ def test_rejects_dependency_cycle():
         _task(code="ONB-002", depends_on=["ONB-001"]),
     ]
     with pytest.raises(ValidationError, match="cycle"):
-        Catalog.model_validate({"version": 1, "tasks": tasks})
+        Catalog.model_validate(_catalog(*tasks))
 
 
 def test_rejects_doj_anchor_without_offset():
     bad = _task(timing={"anchor": "doj", "basis": "pdf", "text": "x"})
     with pytest.raises(ValidationError, match="offset_days"):
-        Catalog.model_validate({"version": 1, "tasks": [bad]})
+        Catalog.model_validate(_catalog(bad))
 
 
 def test_rejects_unknown_field():
     with pytest.raises(ValidationError):
-        Catalog.model_validate({"version": 1, "tasks": [_task(colour="red")]})
+        Catalog.model_validate(_catalog(_task(colour="red")))
+
+
+# ---- reminder and escalation rules (structured follow_up) ------------------
+
+
+def test_standard_escalation_matches_rule_02(catalog):
+    ladder = catalog.rules.escalation
+    assert ladder.on_due == ("owner",)
+    assert ladder.one_day_late == ("owner", "pratishtha")
+    assert ladder.two_days_late == ("pratishtha", "shweta")
+    assert catalog.rules.serious_problem_to == ("shweta", "niranjan")
+
+
+def test_rule_04_stays_off_until_hr_answers(catalog):
+    assert catalog.rules.last_days_before_joining.enabled is False
+
+
+def _rules(catalog, code):
+    return [
+        (f.trigger, getattr(f, f.trigger), f.to, f.severity.value)
+        for f in catalog.get(code).follow_up
+    ]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("ONB-001", [("on_outcome", "detail_missing", ("recruiter",), "normal")]),
+        ("ONB-002", [("days_after_sent", (1, 2), ("new_joiner",), "normal")]),
+        ("ONB-003", [("on_outcome", "concern_found", ("shweta", "niranjan"), "serious")]),
+        ("ONB-007", [("days_before_doj", (5, 3), ("manager", "mentor", "domain_owner"), "normal")]),
+        ("ONB-009", [("every_days", 2, ("new_joiner",), "normal")]),
+        ("ONB-010", [("every_days", 3, ("new_joiner",), "normal")]),
+        ("ONB-015", [("on_due", True, ("pratishtha", "shweta"), "urgent")]),
+        (
+            "ONB-017",
+            [
+                ("on_outcome", "no", ("partap",), "urgent"),
+                ("on_outcome", "no", ("shweta", "niranjan"), "serious"),
+            ],
+        ),
+        ("ONB-020", [("on_outcome", "mismatch", ("shweta", "niranjan"), "serious")]),
+        ("ONB-053", [("on_outcome", "no", ("shweta", "domain_owner"), "urgent")]),
+        ("ONB-061", [("on_outcome", "unhappy", ("pratishtha",), "urgent")]),
+    ],
+)
+def test_follow_ups_match_tracker(catalog, code, expected):
+    assert _rules(catalog, code) == expected
+
+
+def test_laptop_two_hours_late_waits_120_minutes(catalog):
+    late = catalog.get("ONB-017").follow_up[1]
+    assert (late.after_minutes, late.basis) == (120, "assumed")
+
+
+def test_sessions_get_a_reminder_before(catalog):
+    sessions = [
+        t.code for t in catalog.active if any(f.minutes_before_session for f in t.follow_up)
+    ]
+    assert sessions == [
+        "ONB-030",
+        "ONB-031",
+        "ONB-032",
+        "ONB-033",
+        "ONB-034",
+        "ONB-041",
+        "ONB-042",
+        "ONB-043",
+    ]
+
+
+def test_every_custom_rule_is_machine_readable(catalog):
+    """Each task whose tracker text describes more than RULE-02 says how it runs."""
+    by_timing = {"ONB-016", "ONB-038", "ONB-035"}  # sent at a fixed time or day
+    for t in catalog.active:
+        if not t.reminders or t.reminders.startswith("Standard"):
+            continue
+        assert t.follow_up or t.book_first or t.batch or t.code in by_timing, t.code
+    assert catalog.get("ONB-018").book_first
+    assert catalog.get("ONB-055").batch == "month_joiners"
+
+
+def test_serious_problems_reach_rule_03_people(catalog):
+    for t in catalog.active:
+        if t.serious_problem:
+            serious = [f for f in t.follow_up if f.severity == "serious"]
+            assert serious and set(serious[0].to) == set(catalog.rules.serious_problem_to)
+
+
+@pytest.mark.parametrize(
+    ("follow_up", "error"),
+    [
+        ({}, "exactly one trigger"),
+        ({"every_days": 2, "on_due": True}, "exactly one trigger"),
+        ({"days_after_sent": []}, "non-empty"),
+        ({"on_due": True, "after_minutes": 5}, "after_minutes"),
+        ({"on_due": True, "to": ["ceo"]}, "unknown follow_up recipients"),
+        ({"on_outcome": "maybe"}, "not one of outcomes"),
+        ({"on_due": True, "severity": "serious"}, "must name"),
+    ],
+)
+def test_rejects_bad_follow_up(follow_up, error):
+    bad = _task(outcomes=["yes", "no"], follow_up=[follow_up])
+    with pytest.raises(ValidationError, match=error):
+        Catalog.model_validate(_catalog(bad))
+
+
+def test_rejects_days_before_doj_on_offer_task():
+    bad = _task(
+        timing={"anchor": "offer_accepted", "offset_days": 0, "basis": "pdf", "text": "x"},
+        follow_up=[{"days_before_doj": [3]}],
+    )
+    with pytest.raises(ValidationError, match="joining date"):
+        Catalog.model_validate(_catalog(bad))
+
+
+def test_serious_problem_needs_serious_follow_up():
+    with pytest.raises(ValidationError, match="serious follow_up"):
+        Catalog.model_validate(_catalog(_task(serious_problem="x")))

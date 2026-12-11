@@ -1,0 +1,165 @@
+"""Approval routes.
+
+/api/approvals                 the dashboard: list pending, decide (no sign-in yet: step 5).
+POST /chat/actions             the 1:1 router forwards card clicks with app=onboarding.
+    Body: the raw Chat add-on event (chat.buttonClickedPayload, chat.user,
+    commonEventObject.parameters), as the HR agent receives it. The answer replaces
+    the clicked card. Never answers 500: the router shares one budget for all apps.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Body, Depends, HTTPException, status
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
+
+from ..clients import TaskQueue, get_task_queue
+from ..db import Approval, TaskInstance, get_db
+from ..engine import TaskStatus
+from ..joiners import service as joiners
+from ..joiners.api import get_planner
+from ..joiners.service import Invalid, NotFound, Planner
+from ..messaging.dispatcher import get_now
+from ..messaging.reminders import schedule_queued
+from ..security import require_router_oidc
+from ..settings import Settings, get_settings
+from . import cards
+from .service import Actor, decide, find_person, pending
+
+log = logging.getLogger(__name__)
+router = APIRouter(tags=["approvals"])
+
+
+def _approval(a: Approval) -> dict[str, Any]:
+    return {
+        "id": a.id,
+        "task_instance_id": a.task_instance_id,
+        "kind": a.kind,
+        "draft": a.draft,
+        "decision": a.decision,
+        "decided_by": a.decided_by,
+        "decided_at": a.decided_at,
+        "card_message_id": a.card_message_id,
+        "created_at": a.created_at,
+    }
+
+
+class DecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "hold", "reject"]
+
+
+@router.get("/api/approvals")
+def list_pending(s: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Approvals not yet approved or rejected (including those on hold)."""
+    return [_approval(a) for a in pending(s)]
+
+
+@router.post("/api/approvals/{approval_id}/decision")
+def decide_api(
+    approval_id: int,
+    body: DecisionIn,
+    s: Session = Depends(get_db),
+    planner: Planner = Depends(get_planner),
+    queue: TaskQueue = Depends(get_task_queue),
+    now: datetime = Depends(get_now),
+) -> dict[str, Any]:
+    d = decide(s, approval_id, body.decision, Actor("api", check_role=False), planner, now)
+    if d.outcome == "not_found":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, d.message)
+    if d.outcome == "inactive":
+        raise HTTPException(status.HTTP_409_CONFLICT, d.message)
+    s.commit()
+    schedule_queued(s, queue, d.outbox_ids)
+    return {"outcome": d.outcome, "message": d.message, "approval": _approval(d.approval)}
+
+
+# ---- Chat card clicks ------------------------------------------------------------
+
+
+@router.post("/chat/actions", dependencies=[Depends(require_router_oidc)])
+def chat_action(
+    event: Annotated[dict[str, Any], Body()],
+    s: Session = Depends(get_db),
+    planner: Planner = Depends(get_planner),
+    settings: Settings = Depends(get_settings),
+    queue: TaskQueue = Depends(get_task_queue),
+    now: datetime = Depends(get_now),
+) -> dict[str, Any]:
+    try:
+        title, rows, ids = handle_click(s, event, planner, settings, now)
+    except Exception:  # noqa: BLE001 - never 500 back into the shared router
+        log.exception("chat action failed")
+        s.rollback()
+        return cards.update_response(cards.done_card("Something went wrong; please try again"))
+    if title is None:
+        return {}
+    s.commit()
+    schedule_queued(s, queue, ids)
+    return cards.update_response(cards.done_card(title, rows))
+
+
+def handle_click(
+    s: Session, event: dict[str, Any], planner: Planner, settings: Settings, now: datetime
+) -> tuple[str | None, list[tuple[str, str]], list[int]]:
+    """(card title, rows, outbox ids). Title None: not ours, answer {}."""
+    params = dict((event.get("commonEventObject") or {}).get("parameters") or {})
+    fn = params.get("fn", "")
+    if params.get("app") != settings.chat_app_id or fn not in cards.ACTIONS:
+        log.warning("ignored click app=%r fn=%r", params.get("app"), fn)
+        return None, [], []
+    user = (event.get("chat") or {}).get("user") or {}
+    actor = Actor(
+        label=user.get("displayName") or user.get("email") or "chat",
+        email=(user.get("email") or "").strip().lower(),
+        chat_user=user.get("name") or "",
+    )
+    if not actor.email and not actor.chat_user:
+        return "Couldn't verify who clicked", [], []
+
+    if fn in cards.DECISIONS:
+        d = decide(s, _int(params.get("approval")), cards.DECISIONS[fn], actor, planner, now)
+        if d.outcome == "not_allowed":
+            s.rollback()
+        return d.message, [], d.outbox_ids
+    if fn == cards.EDIT:
+        return (
+            "Editing comes with the AI agent",
+            [("For now", "Reject, then send your own version by hand.")],
+            [],
+        )
+    return _task_click(s, fn, params, actor, planner)
+
+
+def _task_click(s, fn, params, actor: Actor, planner: Planner):
+    """ob_yes / ob_no / ob_match / ob_mismatch record an answer; ob_done completes a task."""
+    person = find_person(s, actor)
+    if person is None:
+        return "Only BigStep staff on the onboarding list can answer this", [], []
+    inst = s.get(TaskInstance, _int(params.get("task")))
+    if inst is None:
+        return "This task no longer exists", [], []
+    who = f"chat:{person.email}"
+    try:
+        if fn == cards.DONE:
+            joiners.set_task_status(
+                s, inst.joiner_id, inst.task_code, TaskStatus.COMPLETED, None, who
+            )
+            return f"{inst.task_code} marked done by {person.name}", [], []
+        answer = cards.ANSWERS[fn]
+        joiners.set_task_outcome(s, inst.joiner_id, inst.task_code, answer, planner, who)
+    except (NotFound, Invalid) as e:
+        s.rollback()
+        return str(e), [], []
+    return f"Answer recorded: {answer}", [("By", person.name), ("Task", inst.task_code)], []
+
+
+def _int(v: Any) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0

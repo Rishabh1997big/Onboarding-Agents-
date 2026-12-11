@@ -1,8 +1,7 @@
 """Sending one message on one channel (Gmail, Chat, Calendar).
 
-The dispatcher only knows this interface. Real clients come later; they will
-post to Chat as the shared HR Assistant app (impersonating its service account,
-as the HR agent does) and send mail through domain-wide delegation.
+The dispatcher only knows this interface. USE_STUB_CLIENTS=true (the default)
+records messages instead of sending; false uses Gmail and Chat (gmail.py, chat.py).
 """
 
 from __future__ import annotations
@@ -23,7 +22,15 @@ class Message:
 
 
 class SendError(Exception):
-    """The provider refused or failed; the message was not sent."""
+    """The provider refused or failed; the message was not sent.
+
+    permanent=True: trying again will not help (bad address, app not added), so the
+    dispatcher fails the row at once instead of retrying.
+    """
+
+    def __init__(self, message: str, *, permanent: bool = False) -> None:
+        super().__init__(message)
+        self.permanent = permanent
 
 
 class Sender(Protocol):
@@ -46,9 +53,36 @@ class StubSender:
         return f"stub-{len(self.sent)}"
 
 
+@dataclass
+class ChannelSender:
+    """Picks the sender for the message's channel."""
+
+    by_channel: dict[str, Sender]
+
+    def send(self, message: Message) -> str | None:
+        sender = self.by_channel.get(message.channel)
+        if sender is None:
+            raise SendError(f"no sender for channel {message.channel!r} yet", permanent=True)
+        return sender.send(message)
+
+
 @lru_cache(maxsize=1)
 def get_sender() -> Sender:
     """FastAPI dependency."""
-    if get_settings().use_stub_clients:
+    settings = get_settings()
+    if settings.use_stub_clients:
         return StubSender()
-    raise RuntimeError("real Gmail/Chat senders are not built yet; set USE_STUB_CLIENTS=true")
+    from . import google_auth as ga
+    from .chat import ChatSender
+    from .gmail import GmailSender
+
+    settings.require("workspace_sa", "mail_from", "chat_app_sa")
+    gmail = GmailSender(
+        ga.session(
+            ga.delegated_credentials(settings.workspace_sa, settings.mail_from, [ga.GMAIL_SEND])
+        ),
+        settings.mail_from,
+        settings.mail_from_name,
+    )
+    chat = ChatSender(ga.session(ga.app_credentials(settings.chat_app_sa, [ga.CHAT_BOT])))
+    return ChannelSender({"email": gmail, "chat": chat})

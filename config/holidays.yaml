@@ -1,0 +1,8 @@
+# Company holidays. Due dates skip these and weekends.
+# Pre-joining tasks move to the working day BEFORE; others to the working day AFTER.
+#
+# EMPTY ON PURPOSE: the onboarding PDF has no holiday list. HR must fill this in.
+# Until then, all Stage 2 tasks for a 4-Jan-2027 joiner fall due on 1-Jan-2027
+# (likely a holiday). Example entry:
+#   - {date: 2027-01-01, name: New Year's Day}
+holidays: []

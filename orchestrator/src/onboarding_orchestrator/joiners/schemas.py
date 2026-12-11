@@ -1,0 +1,97 @@
+"""What the API accepts for a joiner. Unknown fields are rejected."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from ..db import JoinerStatus
+from ..engine import TaskStatus, WorkMode
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Email = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+    ),
+]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class JoinerCreate(_Strict):
+    name: Text
+    personal_email: Email
+    work_email: Email | None = None
+    emp_code: Text | None = None
+    designation: Text | None = None
+    department: Text | None = None
+    offer_accepted_on: date
+    doj: date
+    work_mode: WorkMode
+    is_vts: bool = False
+    is_fresher: bool = False
+    is_senior: bool | None = None  # leave empty until Pratishtha answers (ONB-037)
+    is_finance_hr: bool = False
+    laptop_type: Text | None = None
+    seat: Text | None = None
+    pilot: bool = False
+
+
+# Fields that may not be cleared with null (the database needs a value).
+REQUIRED_ON_UPDATE = frozenset(
+    {
+        "name",
+        "personal_email",
+        "offer_accepted_on",
+        "doj",
+        "work_mode",
+        "is_vts",
+        "is_fresher",
+        "is_finance_hr",
+        "pilot",
+        "status",
+    }
+)
+
+
+class JoinerUpdate(_Strict):
+    """Send only the fields that change. `is_senior: null` means "not answered"."""
+
+    name: Text | None = None
+    personal_email: Email | None = None
+    work_email: Email | None = None
+    emp_code: Text | None = None
+    designation: Text | None = None
+    department: Text | None = None
+    offer_accepted_on: date | None = None
+    doj: date | None = None
+    work_mode: WorkMode | None = None
+    is_vts: bool | None = None
+    is_fresher: bool | None = None
+    is_senior: bool | None = None
+    is_finance_hr: bool | None = None
+    laptop_type: Text | None = None
+    seat: Text | None = None
+    pilot: bool | None = None
+    status: JoinerStatus | None = None
+
+    @model_validator(mode="after")
+    def _required_not_null(self) -> JoinerUpdate:
+        bad = sorted(
+            k for k in self.model_fields_set & REQUIRED_ON_UPDATE if getattr(self, k) is None
+        )
+        if bad:
+            raise ValueError(f"cannot be null: {', '.join(bad)}")
+        return self
+
+
+class TaskStatusUpdate(_Strict):
+    status: TaskStatus
+    completed_on: date | None = Field(
+        default=None, description="Only with status 'completed'; defaults to today (IST)."
+    )

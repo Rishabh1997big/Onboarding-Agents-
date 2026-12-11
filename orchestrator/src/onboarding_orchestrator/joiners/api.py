@@ -1,0 +1,149 @@
+"""/api/joiners: create joiners, change their details, mark tasks done.
+
+No sign-in yet: the actor is recorded as "api". Dashboard sign-in (IAP) comes
+with step 5, and the service must not be deployed before then.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
+
+from ..catalog import catalog_version, get_catalog
+from ..db import Joiner, JoinerStatus, get_session
+from ..engine import Assessment, Summary, load_calendar
+from . import service
+from .schemas import JoinerCreate, JoinerUpdate, TaskStatusUpdate
+from .service import Conflict, Invalid, NotFound, Planner
+
+router = APIRouter(prefix="/api/joiners", tags=["joiners"])
+ACTOR = "api"
+
+
+def get_planner() -> Planner:
+    return Planner(get_catalog(), catalog_version(), load_calendar())
+
+
+def _errors(e: Exception) -> HTTPException:
+    if isinstance(e, NotFound):
+        return HTTPException(status.HTTP_404_NOT_FOUND, str(e))
+    if isinstance(e, Conflict):
+        return HTTPException(status.HTTP_409_CONFLICT, str(e))
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
+
+
+def _joiner(j: Joiner) -> dict[str, Any]:
+    cols = Joiner.__table__.columns.keys()
+    out = {k: getattr(j, k) for k in cols}
+    for k in ("work_mode", "status"):
+        out[k] = out[k].value
+    return out
+
+
+def _summary(s: Summary) -> dict[str, Any]:
+    return s.__dict__ | {"overdue_by_owner": dict(s.overdue_by_owner)}
+
+
+def _view(j: Joiner, planner: Planner, today: date, with_tasks: bool) -> dict[str, Any]:
+    rows, summ = service.assess(j, planner, today)
+    out: dict[str, Any] = {"joiner": _joiner(j), "today": today, "summary": _summary(summ)}
+    if with_tasks:
+        out["tasks"] = [_task(r, j) for r in rows]
+    return out
+
+
+def _task(r: Assessment, j: Joiner) -> dict[str, Any]:
+    inst = next((t for t in j.tasks if t.task_code == r.code), None)
+    return r.__dict__ | {
+        "completed_on": inst.completed_on if inst else None,
+        "completed_by": inst.completed_by if inst else None,
+    }
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create(
+    body: JoinerCreate,
+    today: date | None = None,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+) -> dict[str, Any]:
+    try:
+        j = service.create_joiner(s, body, planner, ACTOR)
+    except (Conflict, Invalid) as e:
+        raise _errors(e) from e
+    return _view(j, planner, today or service.today_ist(), with_tasks=False)
+
+
+@router.get("")
+def list_(
+    status_: JoinerStatus | None = Query(default=None, alias="status"),
+    today: date | None = None,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+) -> list[dict[str, Any]]:
+    day = today or service.today_ist()
+    return [_view(j, planner, day, with_tasks=False) for j in service.list_joiners(s, status_)]
+
+
+@router.get("/{joiner_id}")
+def detail(
+    joiner_id: int,
+    today: date | None = None,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+) -> dict[str, Any]:
+    try:
+        j = service.get_joiner(s, joiner_id)
+    except NotFound as e:
+        raise _errors(e) from e
+    return _view(j, planner, today or service.today_ist(), with_tasks=True)
+
+
+@router.patch("/{joiner_id}")
+def update(
+    joiner_id: int,
+    body: JoinerUpdate,
+    today: date | None = None,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+) -> dict[str, Any]:
+    try:
+        j = service.update_joiner(s, joiner_id, body, planner, ACTOR)
+    except (NotFound, Conflict, Invalid) as e:
+        raise _errors(e) from e
+    return _view(j, planner, today or service.today_ist(), with_tasks=True)
+
+
+@router.put("/{joiner_id}/tasks/{code}")
+def set_task(
+    joiner_id: int,
+    code: str,
+    body: TaskStatusUpdate,
+    s: Session = Depends(get_session),
+) -> dict[str, Any]:
+    try:
+        inst = service.set_task_status(s, joiner_id, code, body.status, body.completed_on, ACTOR)
+    except (NotFound, Invalid) as e:
+        raise _errors(e) from e
+    return {
+        "joiner_id": joiner_id,
+        "code": inst.task_code,
+        "status": inst.status.value,
+        "completed_on": inst.completed_on,
+        "completed_by": inst.completed_by,
+    }
+
+
+@router.get("/{joiner_id}/audit")
+def audit(joiner_id: int, s: Session = Depends(get_session)) -> list[dict[str, Any]]:
+    try:
+        rows = service.audit_trail(s, joiner_id)
+    except NotFound as e:
+        raise _errors(e) from e
+    return [
+        {"at": r.at, "actor": r.actor, "entity": r.entity, "event": r.event, "data": r.data}
+        for r in rows
+    ]

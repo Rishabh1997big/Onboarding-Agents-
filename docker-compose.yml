@@ -1,0 +1,23 @@
+# Local development database only. Production uses Cloud SQL (PostgreSQL 17).
+# Port 5434: 5432 and 5433 are already taken on this machine (local PostgreSQL, WSL).
+#   docker compose up -d db
+services:
+  db:
+    image: postgres:17
+    container_name: onboarding-pg
+    environment:
+      POSTGRES_USER: onboarding
+      POSTGRES_PASSWORD: onboarding   # local only; never a real password
+      POSTGRES_DB: onboarding
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - onboarding-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onboarding -d onboarding"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  onboarding-pg:

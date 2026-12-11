@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -31,3 +32,9 @@ def load_catalog(path: Path | str | None = None) -> Catalog:
 def get_catalog() -> Catalog:
     """The process-wide catalog, loaded once."""
     return load_catalog()
+
+
+@lru_cache(maxsize=1)
+def catalog_version() -> str:
+    """Short fingerprint of the catalog file, stored on each task instance."""
+    return hashlib.sha256(catalog_path().read_bytes()).hexdigest()[:12]

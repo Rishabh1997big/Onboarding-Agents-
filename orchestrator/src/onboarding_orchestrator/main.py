@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from .catalog import Task, get_catalog
+from .joiners.api import router as joiners_router
 from .preview import router as preview_router
 
 
@@ -27,6 +28,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="onboarding-orchestrator", version="0.1.0", lifespan=lifespan)
 app.include_router(preview_router)
+app.include_router(joiners_router)
 
 STAGES = {
     1: "Stage 1 - Offer accepted",

@@ -82,6 +82,16 @@ class Settings:
 
     # Where the agent's actions write (config/tasks.yaml `actions`)
     dashboard_url: str = ""  # DASHBOARD_URL: linked from messages to HR
+
+    # The agent service (clients/agent.py); unset = fixed texts only
+    agent_url: str = ""  # AGENT_URL: the onboarding-agent Cloud Run URL
+    agent_audience: str = ""  # AGENT_OIDC_AUDIENCE: its OIDC audience (default AGENT_URL)
+
+    # Dashboard sign-in (security/dashboard.py)
+    dashboard_auth: str = "iap"  # DASHBOARD_AUTH: iap (oauth is not built)
+    iap_audience: str = ""  # IAP_AUDIENCE: see .env.example
+    dashboard_admins: tuple[str, ...] = ()  # DASHBOARD_ADMINS: HR before `people` is filled
+    dev_user_email: str = ""  # DEV_USER_EMAIL: who the local dev bypass acts as
     chat_spaces: tuple[tuple[str, str], ...] = ()  # CHAT_SPACE_<KEY>=spaces/...
     sheets: tuple[tuple[str, str], ...] = ()  # SHEET_<KEY>_ID=<spreadsheet id>
     background_check_folder: str = ""  # DRIVE_BACKGROUND_CHECK_FOLDER_ID
@@ -128,6 +138,12 @@ class Settings:
             chat_router_callers=_list("CHAT_ROUTER_SERVICE_ACCOUNT"),
             chat_app_id=os.environ.get("CHAT_APP_ID", "").strip() or "onboarding",
             dashboard_url=os.environ.get("DASHBOARD_URL", "").strip(),
+            agent_url=os.environ.get("AGENT_URL", "").strip(),
+            agent_audience=os.environ.get("AGENT_OIDC_AUDIENCE", "").strip(),
+            dashboard_auth=(os.environ.get("DASHBOARD_AUTH", "").strip() or "iap").lower(),
+            iap_audience=os.environ.get("IAP_AUDIENCE", "").strip(),
+            dashboard_admins=tuple(e.lower() for e in _list("DASHBOARD_ADMINS")),
+            dev_user_email=os.environ.get("DEV_USER_EMAIL", "").strip().lower(),
             chat_spaces=_prefixed("CHAT_SPACE_"),
             sheets=tuple(
                 (k.removesuffix("_id"), v) for k, v in _prefixed("SHEET_") if k.endswith("_id")

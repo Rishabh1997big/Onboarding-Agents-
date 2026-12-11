@@ -1,6 +1,7 @@
 """/api/people: the staff the agent messages, and who looks after each joiner.
 
-Like /api/joiners there is no sign-in yet (step 5); the actor is "api".
+Signed-in staff only; adding or changing people is HR's. GET /api/me says who is
+signed in and whether they are HR.
 """
 
 from __future__ import annotations
@@ -12,14 +13,15 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from ..db import Person, get_session
-from ..joiners.api import ACTOR, _errors, get_planner
+from ..joiners.api import _errors, get_planner
 from ..joiners.service import Conflict, Invalid, NotFound, Planner, get_joiner, today_ist
+from ..security.dashboard import Viewer, get_viewer, require_hr
 from ..settings import Settings, get_settings
 from . import service
 from .roles import JOINER_PEOPLE, STAFF_ROLES
 from .schemas import PersonCreate, PersonUpdate
 
-router = APIRouter(tags=["people"])
+router = APIRouter(tags=["people"], dependencies=[Depends(get_viewer)])
 
 
 def _person(p: Person) -> dict[str, Any]:
@@ -34,6 +36,18 @@ def _person(p: Person) -> dict[str, Any]:
     }
 
 
+@router.get("/api/me")
+def me(viewer: Viewer = Depends(get_viewer)) -> dict[str, Any]:
+    """Who is signed in, for the dashboard header and to hide HR-only buttons."""
+    return {
+        "email": viewer.email,
+        "name": viewer.name,
+        "person_id": viewer.person_id,
+        "roles": sorted(viewer.roles),
+        "is_hr": viewer.is_hr,
+    }
+
+
 @router.get("/api/people/roles")
 def roles() -> dict[str, Any]:
     """Roles a person can hold, and the per-joiner ones set on each joiner."""
@@ -41,9 +55,13 @@ def roles() -> dict[str, Any]:
 
 
 @router.post("/api/people", status_code=status.HTTP_201_CREATED)
-def create(body: PersonCreate, s: Session = Depends(get_session)) -> dict[str, Any]:
+def create(
+    body: PersonCreate,
+    s: Session = Depends(get_session),
+    viewer: Viewer = Depends(require_hr),
+) -> dict[str, Any]:
     try:
-        return _person(service.create_person(s, body, ACTOR))
+        return _person(service.create_person(s, body, viewer.actor))
     except Conflict as e:
         raise _errors(e) from e
 
@@ -74,9 +92,14 @@ def detail(person_id: int, s: Session = Depends(get_session)) -> dict[str, Any]:
 
 
 @router.patch("/api/people/{person_id}")
-def update(person_id: int, body: PersonUpdate, s: Session = Depends(get_session)) -> dict[str, Any]:
+def update(
+    person_id: int,
+    body: PersonUpdate,
+    s: Session = Depends(get_session),
+    viewer: Viewer = Depends(require_hr),
+) -> dict[str, Any]:
     try:
-        return _person(service.update_person(s, person_id, body, ACTOR))
+        return _person(service.update_person(s, person_id, body, viewer.actor))
     except (NotFound, Conflict, Invalid) as e:
         raise _errors(e) from e
 

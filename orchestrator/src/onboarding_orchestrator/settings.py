@@ -27,6 +27,15 @@ def _time(name: str, default: str) -> time:
     return time.fromisoformat(os.environ.get(name, "").strip() or default)
 
 
+def _prefixed(prefix: str) -> tuple[tuple[str, str], ...]:
+    """(lower-case rest of the name, value) for each set PREFIX_* variable."""
+    return tuple(
+        (k.removeprefix(prefix).lower(), v.strip())
+        for k, v in sorted(os.environ.items())
+        if k.startswith(prefix) and v.strip()
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     # Safety flags (docs/ARCHITECTURE.md section 4)
@@ -63,12 +72,25 @@ class Settings:
     workspace_sa: str = ""  # WORKSPACE_SERVICE_ACCOUNT_EMAIL: domain-wide delegation
     mail_from: str = ""  # WORKSPACE_IMPERSONATE_USER: the HR mailbox mail comes from
     mail_from_name: str = "BigStep HR"  # MAIL_FROM_NAME
+    workspace_admin: str = ""  # WORKSPACE_ADMIN_USER: Directory updates act as this admin
     chat_app_sa: str = ""  # CHAT_APP_SA: the HR Assistant Chat app's service account
 
     # Shared Chat app and the 1:1 router (docs/ARCHITECTURE.md, /chat/actions)
     chat_router_url: str = ""  # CHAT_ROUTER_URL: the router's /chat; card buttons point here
     chat_router_callers: tuple[str, ...] = ()  # CHAT_ROUTER_SERVICE_ACCOUNT: who may call us
     chat_app_id: str = "onboarding"  # CHAT_APP_ID: buttons carry app=<this>
+
+    # Where the agent's actions write (config/tasks.yaml `actions`)
+    dashboard_url: str = ""  # DASHBOARD_URL: linked from messages to HR
+    chat_spaces: tuple[tuple[str, str], ...] = ()  # CHAT_SPACE_<KEY>=spaces/...
+    sheets: tuple[tuple[str, str], ...] = ()  # SHEET_<KEY>_ID=<spreadsheet id>
+    background_check_folder: str = ""  # DRIVE_BACKGROUND_CHECK_FOLDER_ID
+
+    def space(self, key: str) -> str | None:
+        return dict(self.chat_spaces).get(key)
+
+    def sheet(self, key: str) -> str | None:
+        return dict(self.sheets).get(key)
 
     def require(self, *names: str) -> None:
         """Fail at start-up, naming what is missing, rather than at the first send."""
@@ -88,11 +110,7 @@ class Settings:
             max_attempts=int(os.environ.get("DISPATCH_MAX_ATTEMPTS") or 5),
             fixed_time_exempt=_bool("FIXED_TIME_EXEMPT"),
             reminder_time=_time("REMINDER_TIME", "10:00"),
-            staff_emails=tuple(
-                (k.removeprefix("EMAIL_").lower(), v.strip())
-                for k, v in sorted(os.environ.items())
-                if k.startswith("EMAIL_") and v.strip()
-            ),
+            staff_emails=_prefixed("EMAIL_"),
             oidc_audiences=_list("ORCHESTRATOR_OIDC_AUDIENCE"),
             allowed_callers=_list("INVOKER_SERVICE_ACCOUNT"),
             allow_unauthenticated_dev=_bool("ALLOW_UNAUTHENTICATED_DEV"),
@@ -104,10 +122,17 @@ class Settings:
             workspace_sa=os.environ.get("WORKSPACE_SERVICE_ACCOUNT_EMAIL", "").strip(),
             mail_from=os.environ.get("WORKSPACE_IMPERSONATE_USER", "").strip(),
             mail_from_name=os.environ.get("MAIL_FROM_NAME", "").strip() or "BigStep HR",
+            workspace_admin=os.environ.get("WORKSPACE_ADMIN_USER", "").strip(),
             chat_app_sa=os.environ.get("CHAT_APP_SA", "").strip(),
             chat_router_url=os.environ.get("CHAT_ROUTER_URL", "").strip(),
             chat_router_callers=_list("CHAT_ROUTER_SERVICE_ACCOUNT"),
             chat_app_id=os.environ.get("CHAT_APP_ID", "").strip() or "onboarding",
+            dashboard_url=os.environ.get("DASHBOARD_URL", "").strip(),
+            chat_spaces=_prefixed("CHAT_SPACE_"),
+            sheets=tuple(
+                (k.removesuffix("_id"), v) for k, v in _prefixed("SHEET_") if k.endswith("_id")
+            ),
+            background_check_folder=os.environ.get("DRIVE_BACKGROUND_CHECK_FOLDER_ID", "").strip(),
         )
 
 

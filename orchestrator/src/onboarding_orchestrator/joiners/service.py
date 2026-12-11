@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from ..catalog import Catalog
+from ..catalog.schema import DoneWhen
 from ..db import AuditLog, Joiner, JoinerStatus, Person, TaskInstance
 from ..engine import (
     Assessment,
@@ -235,7 +236,16 @@ def set_task_outcome(
     if inst.outcome == outcome:
         return inst  # same answer again: keep its time, so alerts are not repeated
     before = inst.outcome
-    inst.outcome, inst.outcome_at = outcome, datetime.now(IST)
+    task = planner.catalog.get(inst.task_code)
+    now = datetime.now(IST)
+    inst.outcome, inst.outcome_at = outcome, now
+    if (
+        task.finish == DoneWhen.ANSWER
+        and outcome in task.finishing_outcomes
+        and inst.status != TaskStatus.COMPLETED
+    ):
+        inst.status, inst.completed_on, inst.completed_at = TaskStatus.COMPLETED, now.date(), now
+        inst.completed_by = actor
     _flush(s)
     audit(
         s,
@@ -245,6 +255,62 @@ def set_task_outcome(
         "outcome_recorded",
         {"joiner_id": j.id, "code": inst.task_code, "from": before, "to": outcome},
     )
+    return inst
+
+
+BACKGROUND_CHECK = "ONB-003"
+STARTED_BY_JOINER = "ONB-002"  # a result means the joiner did their part
+
+
+def record_background_check(
+    s: Session,
+    joiner_id: int,
+    report_file_id: str,
+    summary: str,
+    concerns: bool,
+    planner: Planner,
+    actor: str,
+) -> TaskInstance:
+    """The background-check result arrived: keep the report and summary on ONB-003
+    (its question to Shweta and Niranjan waits for them; ONB-058 saves the report).
+    A concern is recorded as the concern_found answer, which alerts them at once.
+    ONB-002 (the joiner starts the check) is marked done if it is still open."""
+    j = get_joiner(s, joiner_id)
+    inst = _instance(j, BACKGROUND_CHECK)
+    started = next((t for t in j.tasks if t.task_code == STARTED_BY_JOINER), None)
+    if started is not None and started.applicable and started.status != TaskStatus.COMPLETED:
+        now = datetime.now(IST)
+        started.status, started.completed_at, started.completed_by = (
+            TaskStatus.COMPLETED,
+            now,
+            actor,
+        )
+        started.completed_on = max(now.date(), j.offer_accepted_on)
+        audit(
+            s,
+            actor,
+            "task_instance",
+            started.id,
+            "status_changed",
+            {"joiner_id": j.id, "code": STARTED_BY_JOINER, "to": ["completed", "result in"]},
+        )
+    inst.data = {
+        **(inst.data or {}),
+        "report_file_id": report_file_id,
+        "report_summary": summary,
+        "concerns": concerns,
+    }
+    _flush(s)
+    audit(
+        s,
+        actor,
+        "task_instance",
+        inst.id,
+        "background_check_result",
+        {"joiner_id": j.id, "report_file_id": report_file_id, "concerns": concerns},
+    )
+    if concerns:
+        set_task_outcome(s, joiner_id, BACKGROUND_CHECK, "concern_found", planner, actor)
     return inst
 
 

@@ -34,6 +34,7 @@ class PersonCreate(_Strict):
     name: Text
     email: Email
     chat_user_id: Text | None = None  # e.g. users/1234567890; then Chat instead of email
+    phone: Text | None = None  # shared with the joiner, e.g. when introducing a buddy
     roles: Roles = []
 
 
@@ -43,4 +44,5 @@ class PersonUpdate(_Strict):
     name: Text | None = None
     email: Email | None = None
     chat_user_id: Text | None = None
+    phone: Text | None = None
     roles: Roles | None = None

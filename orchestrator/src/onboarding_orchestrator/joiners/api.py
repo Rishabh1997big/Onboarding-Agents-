@@ -6,7 +6,7 @@ with step 5, and the service must not be deployed before then.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -15,8 +15,12 @@ from sqlalchemy.orm import Session
 from ..catalog import catalog_version, get_catalog
 from ..db import Joiner, JoinerStatus, get_session
 from ..engine import Assessment, Summary, load_calendar
+from ..messaging.actions import status_of
+from ..messaging.dispatcher import get_now
+from ..settings import Settings, get_settings
 from . import service
 from .schemas import (
+    BackgroundCheckResult,
     JoinerCreate,
     JoinerUpdate,
     TaskOutcomeUpdate,
@@ -177,6 +181,40 @@ def set_session(
     except (NotFound, Invalid) as e:
         raise _errors(e) from e
     return {"joiner_id": joiner_id, "code": inst.task_code, "session_at": inst.session_at}
+
+
+@router.post("/{joiner_id}/background-check")
+def background_check(
+    joiner_id: int,
+    body: BackgroundCheckResult,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+) -> dict[str, Any]:
+    """Record the background-check result (ONB-003). The next sweep sends the
+    Approve / Hold / Reject question; a concern alerts Shweta and Niranjan."""
+    try:
+        inst = service.record_background_check(
+            s, joiner_id, body.report_file_id, body.summary, body.concerns, planner, ACTOR
+        )
+    except (NotFound, Invalid) as e:
+        raise _errors(e) from e
+    return {"joiner_id": joiner_id, "code": inst.task_code, "outcome": inst.outcome}
+
+
+@router.get("/{joiner_id}/actions")
+def actions(
+    joiner_id: int,
+    s: Session = Depends(get_session),
+    planner: Planner = Depends(get_planner),
+    settings: Settings = Depends(get_settings),
+    now: datetime = Depends(get_now),
+) -> list[dict[str, Any]]:
+    """What the agent will do, has done or is waiting for, task by task."""
+    try:
+        j = service.get_joiner(s, joiner_id)
+    except NotFound as e:
+        raise _errors(e) from e
+    return status_of(s, planner, settings, j, now)
 
 
 @router.get("/{joiner_id}/audit")

@@ -16,11 +16,15 @@ from datetime import datetime
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from ..catalog.schema import DoneWhen
 from ..db import Approval, Audience, Channel, Joiner, JoinerStatus, Person, TaskInstance
 from ..engine import TaskStatus
-from ..joiners.service import Planner, audit
+from ..joiners.service import Planner, audit, sync_tasks
 from ..messaging.outbox import enqueue
 from ..messaging.policy import IST
+from ..people.roles import JOINER_PEOPLE
+from ..settings import Settings
+from . import cards
 
 FINAL = frozenset({"approve", "reject"})
 DECISIONS = frozenset({"approve", "hold", "reject"})
@@ -55,8 +59,28 @@ def find_person(s: Session, actor: Actor) -> Person | None:
     return s.scalar(select(Person).where(or_(*conds)).order_by(Person.id))
 
 
+def may_act(s: Session, person: Person | None, j: Joiner, roles) -> bool:
+    """True if the person holds one of the roles: a fixed role (people.roles) or this
+    joiner's manager, mentor ... (joiners.manager_id ...)."""
+    if person is None:
+        return False
+    for role in roles:
+        if role in (person.roles or []):
+            return True
+        col = JOINER_PEOPLE.get(role)
+        if col and getattr(j, col) == person.id:
+            return True
+    return False
+
+
 def decide(
-    s: Session, approval_id: int, decision: str, actor: Actor, planner: Planner, now: datetime
+    s: Session,
+    approval_id: int,
+    decision: str,
+    actor: Actor,
+    planner: Planner,
+    now: datetime,
+    settings: Settings | None = None,
 ) -> Decision:
     """Apply a decision. Does not commit."""
     if decision not in DECISIONS:
@@ -67,15 +91,16 @@ def decide(
     inst = s.get(TaskInstance, a.task_instance_id)
     j = s.get(Joiner, inst.joiner_id)
     task = planner.catalog.get(inst.task_code)
+    draft = a.draft or {}
     if a.decision in FINAL:
         return Decision("already", f"Already {_past(a.decision)} by {a.decided_by}.", a)
 
     who = actor.label
     if actor.check_role:
-        role = (a.draft or {}).get("approver_role") or (task.approver or ("",))[0]
+        roles = draft.get("approver_roles") or list(task.approver)
         person = find_person(s, actor)
-        if person is None or role not in (person.roles or []):
-            return Decision("not_allowed", f"Only {role} can decide on this.", a)
+        if not may_act(s, person, j, roles):
+            return Decision("not_allowed", f"Only {' or '.join(roles)} can decide on this.", a)
         who = person.name
     if j.status != JoinerStatus.ACTIVE:
         return Decision("inactive", f"{j.name} is no longer an active joiner.", a)
@@ -84,52 +109,105 @@ def decide(
 
     a.decision, a.decided_by, a.decided_at = decision, who, now
     ids: list[int] = []
+    flags = draft.get("on_approve_set" if decision == "approve" else "on_reject_set") or {}
     if decision == "approve":
-        ids = _send_draft(s, a, inst, j, task, now)
-        inst.status = TaskStatus.COMPLETED
-        inst.completed_on = now.astimezone(IST).date()
-        inst.completed_at = now
-        inst.completed_by = who
-    elif decision == "reject":
+        ids = _send_draft(s, a, inst, j, task, now, settings)
+        if draft.get("sign") and ids:
+            inst.status = TaskStatus.IN_PROGRESS  # done when the recipient presses Signed
+        elif task.actions[1:] and task.finish not in (DoneWhen.APPROVED, DoneWhen.SIGNED):
+            inst.status = TaskStatus.IN_PROGRESS  # later actions follow (e.g. the invite)
+        else:
+            inst.status = TaskStatus.COMPLETED
+            inst.completed_on = now.astimezone(IST).date()
+            inst.completed_at = now
+            inst.completed_by = who
+    elif decision == "reject" and not flags:
         inst.status = TaskStatus.IN_PROGRESS
+    if flags and decision != "hold":
+        _set_flags(s, j, flags, planner, who)
     audit(
         s,
         f"chat:{actor.email}" if actor.email else actor.label,
         "approval",
         a.id,
         decision,
-        {"joiner_id": j.id, "code": task.code, "by": who, "outbox": ids},
+        {"joiner_id": j.id, "code": task.code, "by": who, "outbox": ids, "set": flags},
     )
+    to = ", ".join(sorted({t.get("role", "").replace("_", " ") for t in _to(draft)})) or "nobody"
     msgs = {
-        "approve": f"Approved by {who}. Sent to {j.name}.",
+        "approve": f"Approved by {who}. Sent to {j.name}."
+        if [t for t in _to(draft) if t.get("role") == "new_joiner"]
+        else f"Approved by {who}." + (f" Sent to {to}." if ids else ""),
         "hold": f"On hold ({who}). Nothing sent yet; you can still approve or reject.",
-        "reject": f"Rejected by {who}. Nothing sent; {task.code} is back with a person.",
+        "reject": f"Rejected by {who}. Nothing sent; {task.code} is back with a person."
+        if not flags
+        else f"Rejected by {who}. Noted.",
     }
     return Decision(_past(decision), msgs[decision], a, ids)
 
 
-def _send_draft(s, a: Approval, inst: TaskInstance, j: Joiner, task, now) -> list[int]:
+def _to(draft: dict) -> list[dict]:
+    """Draft recipients; drafts before agent actions stored plain addresses."""
+    return [
+        t
+        if isinstance(t, dict)
+        else {"role": "new_joiner", "channel": "email", "audience": "joiner", "address": t}
+        for t in draft.get("to") or []
+    ]
+
+
+def _set_flags(s: Session, j: Joiner, flags: dict, planner: Planner, who: str) -> None:
+    before = {k: getattr(j, k) for k in flags}
+    for k, v in flags.items():
+        setattr(j, k, v)
+    s.flush()
+    audit(
+        s,
+        f"approval:{who}",
+        "joiner",
+        j.id,
+        "updated",
+        {"changed": {k: [before[k], v] for k, v in flags.items()}},
+    )
+    sync_tasks(s, j, planner)
+
+
+def _send_draft(s, a: Approval, inst: TaskInstance, j: Joiner, task, now, settings) -> list[int]:
     draft = a.draft or {}
+    exempt = draft.get("exempt", task.timing.time is not None)  # a fixed-time day-one step
+    router = settings.chat_router_url if settings else ""
     ids = []
-    for address in draft.get("to") or []:
+    for t in _to(draft):
+        channel = Channel(t["channel"])
+        payload = {
+            "subject": draft.get("subject", task.name),
+            "body": draft.get("body", ""),
+            "task": task.code,
+            "kind": "approved",
+            "approval_id": a.id,
+        }
+        if draft.get("sign") and channel == Channel.CHAT and router:
+            payload["cards"] = cards.done_button_card(
+                inst.id,
+                card_id=f"ob-sign-{a.id}",
+                title=payload["subject"],
+                text=payload["body"],
+                label="Signed",
+                router_url=router,
+                app_id=settings.chat_app_id,
+            )
         row = enqueue(
             s,
-            key=f"j{j.id}|{task.code}|approved|{a.id}|{address.lower()}",
-            channel=Channel.EMAIL,
-            audience=Audience.JOINER,
-            recipient=address,
-            payload={
-                "subject": draft.get("subject", task.name),
-                "body": draft.get("body", ""),
-                "task": task.code,
-                "kind": "approved",
-                "approval_id": a.id,
-            },
+            key=f"j{j.id}|{task.code}|approved|{a.id}|{t['address'].lower()}",
+            channel=channel,
+            audience=Audience(t["audience"]),
+            recipient=t["address"],
+            payload=payload,
             send_after=now,
             actor="approvals",
             joiner_id=j.id,
             task_instance_id=inst.id,
-            exempt=task.timing.time is not None,  # a fixed-time day-one step
+            exempt=exempt and t["audience"] == Audience.JOINER.value,
         )
         if row is not None:
             ids.append(row.id)

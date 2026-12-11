@@ -28,6 +28,7 @@ def _person(p: Person) -> dict[str, Any]:
         "name": p.name,
         "email": p.email,
         "chat_user_id": p.chat_user_id,
+        "phone": p.phone,
         "roles": p.roles,
         "channel": "chat" if p.chat_user_id else "email",
     }

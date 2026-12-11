@@ -1,7 +1,8 @@
-"""Sending one message on one channel (Gmail, Chat, Calendar).
+"""Sending one message on one channel (Gmail, Chat, and the Workspace writes).
 
 The dispatcher only knows this interface. USE_STUB_CLIENTS=true (the default)
-records messages instead of sending; false uses Gmail and Chat (gmail.py, chat.py).
+records messages instead of sending; false uses Gmail, Chat (gmail.py, chat.py)
+and the Calendar / Sheets / Drive / Directory writers (workspace.py).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from ..settings import get_settings
 
 @dataclass(frozen=True)
 class Message:
-    channel: str  # email | chat | calendar
+    channel: str  # email | chat | calendar | chat_member | chat_space | sheet | directory | drive
     recipient: str
     payload: dict[str, Any]
     idempotency_key: str  # real clients pass it on where the API supports it (Chat messageId)
@@ -73,16 +74,29 @@ def get_sender() -> Sender:
     if settings.use_stub_clients:
         return StubSender()
     from . import google_auth as ga
+    from . import workspace as ws
     from .chat import ChatSender
     from .gmail import GmailSender
 
     settings.require("workspace_sa", "mail_from", "chat_app_sa")
-    gmail = GmailSender(
-        ga.session(
-            ga.delegated_credentials(settings.workspace_sa, settings.mail_from, [ga.GMAIL_SEND])
+
+    def as_user(subject: str, *scopes: str):
+        return ga.session(ga.delegated_credentials(settings.workspace_sa, subject, list(scopes)))
+
+    hr = settings.mail_from
+    by_channel: dict[str, Sender] = {
+        "email": GmailSender(as_user(hr, ga.GMAIL_SEND), hr, settings.mail_from_name),
+        "chat": ChatSender(ga.session(ga.app_credentials(settings.chat_app_sa, [ga.CHAT_BOT]))),
+        "calendar": ws.CalendarWriter(as_user(hr, ga.CALENDAR_EVENTS)),
+        "chat_member": ws.ChatMemberWriter(as_user(hr, ga.CHAT_MEMBERSHIPS)),
+        "chat_space": ws.ChatSpaceCreator(
+            as_user(hr, ga.CHAT_SPACES_CREATE, ga.CHAT_MEMBERSHIPS, ga.CHAT_MEMBERSHIPS_APP)
         ),
-        settings.mail_from,
-        settings.mail_from_name,
-    )
-    chat = ChatSender(ga.session(ga.app_credentials(settings.chat_app_sa, [ga.CHAT_BOT])))
-    return ChannelSender({"email": gmail, "chat": chat})
+        "sheet": ws.SheetWriter(as_user(hr, ga.SHEETS)),
+        "drive": ws.DriveSaver(as_user(hr, ga.DRIVE)),
+    }
+    if settings.workspace_admin:  # without it, directory rows fail and say so
+        by_channel["directory"] = ws.DirectoryWriter(
+            as_user(settings.workspace_admin, ga.DIRECTORY_USER)
+        )
+    return ChannelSender(by_channel)

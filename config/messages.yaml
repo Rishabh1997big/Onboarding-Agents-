@@ -1,0 +1,371 @@
+# =====================================================================
+# Texts and links for the agent's actions (config/tasks.yaml `actions`).
+#
+# links      HR fills these in. An action whose text uses a link that is empty
+#            waits and is reported as "missing link_<name>"; nothing is sent
+#            with a hole in it.
+# documents  What a joiner uploads (ONB-010, ONB-035).
+# templates  One per action, keyed by task code (or the action's `template`).
+#            {placeholders}: joiner, first, doj, doj_weekday, offer_date,
+#            work_mode, designation, department, emp_code, work_email,
+#            personal_email, laptop, seat, delivery_address, birth_date,
+#            <role> / <role>_email / <role>_phone for manager, mentor,
+#            domain_owner, recruiter, hr_buddy, work_buddy (and fixed staff
+#            names such as pratishtha), link_<name>, documents, session_date,
+#            session_time, dashboard_url, and the task's own data (e.g.
+#            report_summary).
+#            Wording is plain on purpose; the AI agent will write the final text.
+# =====================================================================
+
+links:
+  joining_details_form: ""        # ONB-005: HR's joining-details form (or the dashboard page)
+  handbook: ""                    # ONB-010
+  forms: ""                       # ONB-010: joining forms
+  document_upload: ""             # ONB-010, ONB-035: the joiner's upload folder
+  training_plan_template: ""      # ONB-007
+  office_guide: ""                # ONB-012
+  identity_photos_folder: ""      # ONB-020, ONB-022
+  declaration_letter: ""          # ONB-021 (document template)
+  identity_verification_doc: ""   # ONB-022 (document template)
+  uan_video: ""                   # ONB-040
+  security_video: ""              # ONB-044
+  security_confirmation_form: ""  # ONB-044
+  offer_letter: ""                # ONB-045 (document template)
+  nda: ""                         # ONB-045 (document template)
+  service_agreement: ""           # ONB-049 (document template)
+  confidentiality_agreement: ""   # ONB-050 (document template)
+  insurance_app: ""               # ONB-056
+  insurance_policy: ""            # ONB-056
+  feedback_survey: ""             # ONB-061
+  probation_form: ""              # ONB-062
+
+documents:
+  - PAN card
+  - Aadhaar card
+  - Passport-size photo
+  - Education certificates
+  - Previous employment documents (relieving letter, last three payslips)
+  - Bank account details (cancelled cheque)
+
+templates:
+  ONB-003:
+    subject: "Background check result: {joiner}"
+    body: |
+      The background check for {joiner} ({designation}, joining {doj}) is ready.
+
+      Summary: {report_summary}
+
+      Please approve, hold or reject.
+
+  ONB-004:
+    subject: "Your onboarding buddy at BigStep"
+    body: |
+      Hi {first},
+
+      Your onboarding buddy is {hr_buddy}. They will help you with anything you need
+      before and after you join.
+      Phone and WhatsApp: {hr_buddy_phone}
+      Email: {hr_buddy_email}
+
+      Your background check will start soon. Please keep your PAN, Aadhaar and
+      previous employment details ready and answer the verification email from Ongrid.
+
+  ONB-005:
+    subject: "Joining details needed: {joiner}"
+    body: |
+      {joiner} has accepted the offer and joins on {doj}.
+
+      Please fill in their manager, HR buddy, work buddy, laptop type, delivery
+      address and (for office joiners) seat: {link_joining_details_form}
+
+      The onboarding steps that need these details wait until they are filled in.
+
+  ONB-006:
+    subject: "Laptop and welcome kit for {joiner}"
+    body: |
+      {joiner} joins on {doj} ({work_mode}).
+
+      Laptop: {laptop}
+      Deliver to: {delivery_address}
+
+      Please arrange the laptop and the welcome kit.
+
+  ONB-007:
+    subject: "Training plan for {joiner}, joining {doj}"
+    body: |
+      Hi {manager},
+
+      {joiner} joins your team on {doj} as {designation}.
+      Mentor: {mentor}. Domain owner: {domain_owner}.
+
+      Please prepare their training plan using this template:
+      {link_training_plan_template}
+
+      It is needed by the day before joining. Press Done (or tell HR) when it is ready.
+
+  ONB-008:
+    subject: "VTS joiner {joiner}: client login details"
+    body: |
+      {joiner} joins on {doj} as a VTS joiner.
+
+      Please request their login details from the client so they are ready on day one.
+
+  ONB-010:
+    subject: "Welcome to BigStep: your joining pack"
+    body: |
+      Hi {first},
+
+      We look forward to seeing you on {doj_weekday} {doj}. Before you join, please:
+
+      1. Read the company handbook: {link_handbook}
+      2. Fill in the joining forms: {link_forms}
+      3. Upload these documents to your folder ({link_document_upload}):
+      {documents}
+
+      Your BigStep email account ({work_email}) will be shared with you separately.
+
+  ONB-012.draft:
+    subject: "Your first day at the BigStep office"
+    body: |
+      Hi {first},
+
+      Here is our office guide with the address, timings and how to reach us:
+      {link_office_guide}
+
+      Your seat: {seat}
+
+      See you on {doj}!
+
+  ONB-012.question:
+    subject: "Should {joiner}'s team be in the office on {doj}?"
+    body: |
+      {joiner} joins the office on {doj}. Should their team be in the office that day?
+
+  ONB-013:
+    subject: "Welcome {joiner} to BigStep"
+    body: |
+      Please welcome {joiner}, who joins us today as {designation} in {department}!
+      {first} will be working with {manager}. Say hello and help them settle in.
+
+  ONB-014: {}  # a sheet row, no text
+
+  ONB-015:
+    subject: "Has the laptop for {joiner} been sent?"
+    body: |
+      {joiner} joins on {doj}. Has their laptop ({laptop}) been sent to
+      {delivery_address}? Please also share the tracking number with HR.
+
+  ONB-016:
+    subject: "Welcome to BigStep, {first}!"
+    body: |
+      Hi {first}, welcome to your first day at BigStep! Today you will meet your team
+      and buddies, get your laptop set up and join a few short sessions. We are glad
+      to have you.
+
+  ONB-017:
+    subject: "Has your laptop arrived?"
+    body: |
+      Hi {first}, has your laptop arrived? Please answer yes or no.
+
+  ONB-020:
+    subject: "Identity check for {joiner}"
+    body: |
+      Please compare {joiner}'s four photos (interview, PAN, Aadhaar and today):
+      {link_identity_photos_folder}
+
+      Do they all show the same person?
+
+  ONB-021:
+    subject: "Your declaration letter"
+    body: |
+      Hi {first},
+
+      Please read and sign your declaration letter (identity, no moonlighting and
+      return of company assets): {link_declaration_letter}
+
+      Press Signed (or tell HR) once you have signed it.
+
+  ONB-022:
+    subject: "Identity verification for {joiner}"
+    body: |
+      Hi {manager},
+
+      {joiner}'s identity has been checked by HR: their photos match.
+      Photos: {link_identity_photos_folder}
+      Verification document: {link_identity_verification_doc}
+
+      Please sign the verification document, then approve here.
+
+  ONB-025: {}  # posts the approved ONB-013 text
+
+  ONB-026: {}  # adds the joiner to Chat spaces
+
+  ONB-028: {}  # creates the timesheet space
+
+  ONB-029:
+    subject: "Meet your buddies, {first}"
+    body: |
+      Hi {first},
+
+      Your HR buddy is {hr_buddy} ({hr_buddy_email}) and your work buddy is
+      {work_buddy} ({work_buddy_email}). They are here to help you settle in;
+      do reach out to them today.
+
+  ONB-035:
+    subject: "Reminder: documents to upload"
+    body: |
+      Hi {first},
+
+      If you have not done so yet, please upload these documents to your folder
+      ({link_document_upload}):
+      {documents}
+
+  ONB-037.draft:
+    subject: "Is {joiner} a senior hire?"
+    body: |
+      {joiner} joins on {doj} as {designation}.
+
+      Approve if they are a senior hire: the agent then arranges a coffee meeting
+      with Vidit, Niranjan or a senior manager. Reject if they are not.
+
+  ONB-037.calendar:
+    subject: "Coffee with {joiner}"
+    body: |
+      A coffee meeting to welcome {joiner}, who joined on {doj} as {designation}.
+
+  ONB-038:
+    subject: "Your first-day checklist"
+    body: |
+      Hi {first}, before you finish today please: update your LinkedIn profile, add a
+      profile photo, set up your email signature and install the phone apps.
+
+  ONB-040:
+    subject: "Your provident fund (UAN) details"
+    body: |
+      Hi {first},
+
+      Please share your UAN (Universal Account Number) with payroll, or follow this
+      video to create or find it: {link_uan_video}
+
+  ONB-041:
+    subject: "Company vision session with Vidit"
+    body: |
+      The company vision session with Vidit for new joiners, including {joiner}.
+
+  ONB-042:
+    subject: "Values and culture session with Shweta"
+    body: |
+      The values and culture session with Shweta for {joiner}.
+
+  ONB-043:
+    subject: "Data security session with Balram"
+    body: |
+      The data security session with Balram for {joiner}.
+
+  calendar_ask:
+    subject: "Please pick a time: {task} for {joiner}"
+    body: |
+      {joiner} joins on {doj}. Please choose a date and time for "{task}" and enter it
+      on the dashboard (or tell HR): {dashboard_url}
+
+      The agent sends the calendar invite as soon as the time is set.
+
+  ONB-044:
+    subject: "Data security training video"
+    body: |
+      Hi {first},
+
+      Please watch the data security training video: {link_security_video}
+      Then confirm you have watched it: {link_security_confirmation_form}
+
+      Press Done once you have.
+
+  ONB-045:
+    subject: "Your offer letter and NDA"
+    body: |
+      Hi {first},
+
+      Please read and sign your offer letter ({link_offer_letter}) and the
+      non-disclosure agreement ({link_nda}).
+
+      Press Signed (or tell HR) once you have signed both.
+
+  ONB-046:
+    subject: "Have you met your team?"
+    body: |
+      Hi {first}, have you met your team yet? Please answer yes or no.
+
+  ONB-047:
+    subject: "LinkedIn welcome post for {joiner}"
+    body: |
+      {joiner} joined on {doj} as {designation}. Please post the LinkedIn welcome post.
+
+  ONB-048:
+    subject: "Medical insurance: please add {joiner}"
+    body: |
+      Please add this new joiner to the medical insurance:
+
+      Name: {joiner}
+      Job title: {designation}
+      Joining date: {doj}
+      Employee code: {emp_code}
+
+  ONB-049:
+    subject: "Your service agreement"
+    body: |
+      Hi {first},
+
+      Please read and sign your service agreement: {link_service_agreement}
+
+      Press Signed (or tell HR) once you have signed it.
+
+  ONB-050:
+    subject: "Your confidentiality agreement"
+    body: |
+      Hi {first},
+
+      Please read and sign the confidentiality agreement: {link_confidentiality_agreement}
+
+      Press Signed (or tell HR) once you have signed it.
+
+  ONB-053:
+    subject: "Are your daily stand-ups happening?"
+    body: |
+      Hi {first}, have your daily stand-up meetings with the team been happening?
+      Please answer yes or no.
+
+  ONB-056:
+    subject: "Your medical insurance"
+    body: |
+      Hi {first},
+
+      You are now covered by our medical insurance.
+      Insurance app: {link_insurance_app}
+      Policy: {link_insurance_policy}
+
+  ONB-058: {}  # saves the report in Drive
+
+  ONB-059:
+    subject: "DevOps and Cloud session with Nitish"
+    body: |
+      The monthly DevOps and Cloud session with Nitish. {joiner} joins this one.
+
+  ONB-061:
+    subject: "How are your first 45 days going?"
+    body: |
+      Hi {first},
+
+      You have been with us for 45 days. Please answer our 3-question survey:
+      {link_feedback_survey}
+
+      And in one click: are you happy at BigStep so far?
+
+  ONB-062:
+    subject: "Probation feedback for {joiner}"
+    body: |
+      Hi {manager},
+
+      {joiner} joined on {doj}. Please fill in the probation feedback form and
+      confirm whether their role becomes permanent: {link_probation_form}
+
+      Press Done once you have submitted it.

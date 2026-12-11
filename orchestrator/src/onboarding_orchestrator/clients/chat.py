@@ -1,6 +1,7 @@
-"""Google Chat: a 1:1 message from the shared HR Assistant app to a staff member.
+"""Google Chat: a message from the shared HR Assistant app.
 
-The recipient is a Chat user id (people.chat_user_id, `users/123...`). The app
+The recipient is a Chat user id (people.chat_user_id, `users/123...`), or a space
+(`spaces/...`, e.g. the team group for ONB-025, which the app must be in). The app
 writes in its existing DM with that person; a person who has never added the app
 has no DM and the send fails for good (HR adds the app, or clears chat_user_id
 so the person gets email).
@@ -63,7 +64,8 @@ class ChatSender:
         return check(resp, "chat findDirectMessage")["name"]
 
     def send(self, message: Message) -> str | None:
-        space = self.dm_space(message.recipient)
+        to = message.recipient
+        space = to if to.startswith("spaces/") else self.dm_space(to)
         mid = message_id(message.idempotency_key)
         resp = self._call(
             "POST",

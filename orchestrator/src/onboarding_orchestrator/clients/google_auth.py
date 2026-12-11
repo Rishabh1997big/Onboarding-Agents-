@@ -3,10 +3,11 @@
 - Chat: the running service account impersonates CHAT_APP_SA, the account the
   shared "BigStep - HR Assistant" app is bound to (app auth, chat.bot only), as the
   HR agent does. Needs roles/iam.serviceAccountTokenCreator on CHAT_APP_SA.
-- Gmail: domain-wide delegation through WORKSPACE_SERVICE_ACCOUNT_EMAIL, acting as
-  the HR mailbox. The JWT is signed by the IAM API, so no key file is stored. Needs
-  roles/iam.serviceAccountTokenCreator on that account, and the client id allowed
-  for gmail.send in the Admin console.
+- Gmail, Calendar, Chat spaces, Sheets, Drive: domain-wide delegation through
+  WORKSPACE_SERVICE_ACCOUNT_EMAIL, acting as the HR mailbox; the Directory acts as
+  WORKSPACE_ADMIN_USER. The JWT is signed by the IAM API, so no key file is stored.
+  Needs roles/iam.serviceAccountTokenCreator on that account, and its client id
+  allowed in the Admin console for the scopes below.
 - Cloud Tasks: the running service account itself.
 
 Locally, Application Default Credentials come from `gcloud auth application-default
@@ -23,6 +24,14 @@ from google.oauth2 import service_account
 CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"
 CHAT_BOT = "https://www.googleapis.com/auth/chat.bot"
 GMAIL_SEND = "https://www.googleapis.com/auth/gmail.send"
+# Actions (clients/workspace.py), all by domain-wide delegation:
+CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
+CHAT_MEMBERSHIPS = "https://www.googleapis.com/auth/chat.memberships"
+CHAT_MEMBERSHIPS_APP = "https://www.googleapis.com/auth/chat.memberships.app"
+CHAT_SPACES_CREATE = "https://www.googleapis.com/auth/chat.spaces.create"
+SHEETS = "https://www.googleapis.com/auth/spreadsheets"
+DRIVE = "https://www.googleapis.com/auth/drive"
+DIRECTORY_USER = "https://www.googleapis.com/auth/admin.directory.user"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 

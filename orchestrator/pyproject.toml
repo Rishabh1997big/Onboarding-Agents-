@@ -42,3 +42,4 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
 [tool.ruff.lint.per-file-ignores]
 "src/onboarding_orchestrator/main.py" = ["E501"]  # inline HTML template
 "src/onboarding_orchestrator/preview.py" = ["E501"]  # inline HTML template
+"src/onboarding_orchestrator/ui.py" = ["E501"]  # inline CSS and HTML

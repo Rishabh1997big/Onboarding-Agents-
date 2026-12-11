@@ -1,0 +1,198 @@
+"""Checks the task catalog against the numbers in Task Tracker v2.
+
+Expected figures come from the tracker's Dashboard sheet (example joiner:
+WFO, not VTS, fresher, not senior, not Finance/HR) and its Open Questions #1.
+"""
+
+from collections import Counter
+
+import pytest
+from pydantic import ValidationError
+
+from onboarding_orchestrator.catalog import Catalog, load_catalog
+from onboarding_orchestrator.catalog.schema import AppliesTo, Execution
+
+
+@pytest.fixture(scope="module")
+def catalog() -> Catalog:
+    return load_catalog()
+
+
+def test_all_67_codes_in_order(catalog):
+    assert [t.code for t in catalog.tasks] == [f"ONB-{n:03d}" for n in range(1, 68)]
+
+
+def test_62_named_tasks_and_5_placeholders(catalog):
+    assert len(catalog.active) == 62
+    placeholders = [t.code for t in catalog.tasks if t.placeholder]
+    assert placeholders == ["ONB-063", "ONB-064", "ONB-065", "ONB-066", "ONB-067"]
+
+
+def test_stage_counts(catalog):
+    assert Counter(t.stage for t in catalog.active) == {1: 6, 2: 9, 3: 29, 4: 18}
+
+
+def test_execution_counts_match_pdf_tables(catalog):
+    # The PDF's summary says 29/10/26/2 (= 67); its own tables give these (= 62).
+    assert Counter(t.execution for t in catalog.active) == {
+        Execution.AGENT_DOES_IT: 31,
+        Execution.AGENT_PREPARES: 9,
+        Execution.PERSON_DOES: 20,
+        Execution.PERSON_DECIDES: 2,
+    }
+
+
+def test_conditional_tasks(catalog):
+    by_rule = {}
+    for t in catalog.active:
+        by_rule.setdefault(t.applies_to, []).append(t.code)
+    assert by_rule[AppliesTo.VTS] == ["ONB-008", "ONB-018", "ONB-044"]
+    assert by_rule[AppliesTo.WFO] == ["ONB-012"]
+    assert by_rule[AppliesTo.FRESHER] == ["ONB-049"]
+    assert by_rule[AppliesTo.SENIOR] == ["ONB-037"]
+    assert by_rule[AppliesTo.FINANCE_HR] == ["ONB-050"]
+
+
+def _example_joiner_tasks(catalog):
+    applies = {AppliesTo.ALL, AppliesTo.WFO, AppliesTo.FRESHER}
+    return [t for t in catalog.active if t.applies_to in applies]
+
+
+def test_example_joiner_gets_57_tasks(catalog):
+    assert len(_example_joiner_tasks(catalog)) == 57
+
+
+def test_owner_counts_match_tracker_dashboard(catalog):
+    owners = Counter(t.owner for t in _example_joiner_tasks(catalog))
+    assert owners == {
+        "hr_ai_agent": 16,
+        "pratishtha": 13,
+        "shweta": 4,
+        "recruiter": 4,
+        "new_joiner": 6,
+        "manager": 5,
+        "partap": 2,
+        "akash": 1,
+        "apurva": 1,
+        "vidit": 1,
+        "balram": 1,
+        "pradeep": 1,
+        "abhishek_tanwar": 2,
+    }
+
+
+def test_tasks_needing_a_decision_for_example_joiner(catalog):
+    codes = [t.code for t in _example_joiner_tasks(catalog) if t.needs_approval]
+    # The tracker dashboard shows "Approvals pending 9": these minus ONB-039.
+    # ONB-039 names the manager as decider (group needed: Yes/No) but the
+    # tracker's Approval Status column marks it "Not Required".
+    assert codes == [
+        "ONB-003",
+        "ONB-012",
+        "ONB-013",
+        "ONB-020",
+        "ONB-021",
+        "ONB-022",
+        "ONB-038",
+        "ONB-039",
+        "ONB-045",
+        "ONB-049",
+    ]
+
+
+def test_readiness_items(catalog):
+    items = {t.readiness_item: t.code for t in catalog.active if t.readiness_item}
+    assert items == {
+        "laptop_dispatched": "ONB-015",
+        "email_forms_documents": "ONB-010",
+        "laptop_agreement": "ONB-009",
+        "training_plan": "ONB-007",
+    }
+
+
+def test_serious_problem_triggers(catalog):
+    assert [t.code for t in catalog.active if t.serious_problem] == [
+        "ONB-003",
+        "ONB-017",
+        "ONB-020",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("code", "anchor", "offset"),
+    [
+        ("ONB-001", "offer_accepted", 0),
+        ("ONB-004", "offer_accepted", 1),
+        ("ONB-008", "doj", -5),
+        ("ONB-015", "doj", -2),
+        ("ONB-035", "doj", 2),
+        ("ONB-042", "doj", 6),
+        ("ONB-054", "doj", 9),
+        ("ONB-056", "doj", 19),
+        ("ONB-061", "doj", 44),
+        ("ONB-062", "doj", 79),
+    ],
+)
+def test_timing_offsets(catalog, code, anchor, offset):
+    t = catalog.get(code).timing
+    assert (t.anchor, t.offset_days) == (anchor, offset)
+
+
+def test_fixed_times(catalog):
+    times = {t.code: t.timing.time for t in catalog.active if t.timing.time}
+    assert times == {"ONB-016": "08:00", "ONB-017": "09:30", "ONB-038": "16:00"}
+
+
+def test_undated_tasks(catalog):
+    undated = [t.code for t in catalog.active if t.timing.offset_days is None]
+    assert undated == ["ONB-003", "ONB-041", "ONB-055", "ONB-058", "ONB-059"]
+
+
+# ---- the schema rejects bad catalogs ---------------------------------------
+
+
+def _task(**over):
+    base = {
+        "code": "ONB-001",
+        "name": "x",
+        "stage": 1,
+        "execution": "agent_does_it",
+        "owner": "hr_ai_agent",
+        "applies_to": "all",
+        "priority": "high",
+        "timing": {"anchor": "doj", "offset_days": 0, "basis": "pdf", "text": "x"},
+        "to": ["new_joiner"],
+        "agent_action": "x",
+        "escalation": "standard",
+    }
+    return base | over
+
+
+def test_rejects_unknown_role():
+    with pytest.raises(ValidationError, match="unknown owner"):
+        Catalog.model_validate({"version": 1, "tasks": [_task(owner="ceo")]})
+
+
+def test_rejects_unknown_dependency():
+    with pytest.raises(ValidationError, match="unknown tasks"):
+        Catalog.model_validate({"version": 1, "tasks": [_task(depends_on=["ONB-099"])]})
+
+
+def test_rejects_dependency_cycle():
+    tasks = [
+        _task(code="ONB-001", depends_on=["ONB-002"]),
+        _task(code="ONB-002", depends_on=["ONB-001"]),
+    ]
+    with pytest.raises(ValidationError, match="cycle"):
+        Catalog.model_validate({"version": 1, "tasks": tasks})
+
+
+def test_rejects_doj_anchor_without_offset():
+    bad = _task(timing={"anchor": "doj", "basis": "pdf", "text": "x"})
+    with pytest.raises(ValidationError, match="offset_days"):
+        Catalog.model_validate({"version": 1, "tasks": [bad]})
+
+
+def test_rejects_unknown_field():
+    with pytest.raises(ValidationError):
+        Catalog.model_validate({"version": 1, "tasks": [_task(colour="red")]})

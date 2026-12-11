@@ -31,3 +31,10 @@ def get_session() -> Iterator[Session]:
     """FastAPI dependency: one transaction per request, committed only on success."""
     with _factory().begin() as session:
         yield session
+
+
+def get_db() -> Iterator[Session]:
+    """FastAPI dependency for code that commits in steps itself (the dispatcher).
+    Anything not committed is rolled back when the request ends."""
+    with _factory()() as session:
+        yield session

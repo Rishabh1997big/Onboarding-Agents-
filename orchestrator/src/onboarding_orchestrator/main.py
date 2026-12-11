@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse
 from .catalog import Task, get_catalog
 from .joiners.api import router as joiners_router
 from .preview import router as preview_router
+from .ui import badge, icon, layout, role_label, rule, stat_card
 
 
 @asynccontextmanager
@@ -73,7 +74,7 @@ def get_task(code: str) -> dict:
 
 
 def _label(role: str) -> str:
-    return role.replace("_", " ").capitalize()
+    return role_label(role)
 
 
 def _row(t: Task) -> str:
@@ -84,32 +85,31 @@ def _row(t: Task) -> str:
         timing += f'<br><span class="m">{anchor} {t.timing.offset_days:+d} days</span>'
     if t.timing.time:
         timing += f'<span class="m"> at {e(t.timing.time)}</span>'
-    who = ", ".join(_label(r) for r in t.to)
+    who = e(", ".join(_label(r) for r in t.to))
     if t.cc:
         who += f'<br><span class="m">cc {e(", ".join(_label(r) for r in t.cc))}</span>'
     flags = []
     if t.applies_to not in ("all", "tbc"):
-        flags.append(f'<span class="tag">{e(t.applies_to.upper())} only</span>')
+        flags.append(badge(f"{t.applies_to.upper()} only", "cyan"))
     if t.needs_approval:
-        flags.append(
-            f'<span class="tag ap">Needs {e(", ".join(_label(r) for r in t.approver))}</span>'
-        )
+        flags.append(badge(f"Needs {', '.join(_label(r) for r in t.approver)}", "green", dot=True))
     if t.serious_problem:
-        flags.append('<span class="tag sp">Serious problem</span>')
+        flags.append(badge("Serious problem", "red", dot=True))
     if t.readiness_item:
-        flags.append('<span class="tag rd">Readiness check</span>')
-    deps = ", ".join(t.depends_on) or ""
-    cls = ' class="ph"' if t.placeholder else ""
+        flags.append(badge("Readiness check", "blue"))
+    if t.placeholder:
+        flags.append(badge("To be confirmed", "amber", dot=True))
+    tone = {"high": "red", "medium": "amber"}.get(t.priority, "grey")
     return (
-        f"<tr{cls}><td class='c'>{e(t.code)}</td>"
+        f"<tr{' class=dim' if t.placeholder else ''}><td class='code'>{e(t.code)}</td>"
         f"<td><b>{e(t.name)}</b><br><span class='m'>{e(t.agent_action)}</span>"
-        f"{'<br>' + ' '.join(flags) if flags else ''}</td>"
+        f"{'<div>' + ''.join(flags) + '</div>' if flags else ''}</td>"
         f"<td>{e(EXECUTION[t.execution])}</td>"
         f"<td>{e(_label(t.owner))}</td>"
         f"<td>{timing}</td>"
         f"<td>{who}</td>"
-        f"<td class='c'>{e(deps)}</td>"
-        f"<td>{e(t.priority.capitalize())}</td></tr>"
+        f"<td class='code'>{e(', '.join(t.depends_on)) or '<span class=m>-</span>'}</td>"
+        f"<td>{badge(t.priority.capitalize(), tone)}</td></tr>"
     )
 
 
@@ -117,47 +117,48 @@ def _row(t: Task) -> str:
 def catalog_page() -> str:
     cat = get_catalog()
     active = cat.active
-    by_stage = Counter(t.stage for t in active)
+    by_stage = Counter(t.stage for t in cat.tasks)
     by_exec = Counter(t.execution for t in active)
-    sections = []
-    for stage in (1, 2, 3, 4, 0):
-        tasks = [t for t in cat.tasks if t.stage == stage]
-        rows = "".join(_row(t) for t in tasks)
-        sections.append(
-            f'<h2 id="s{stage}">{escape(STAGES[stage])} <span class="m">({len(tasks)})</span></h2>'
-            "<div class='scroll'><table><thead><tr><th>ID</th><th>Task and agent action</th>"
-            "<th>Kind of help</th><th>Owner</th><th>Timing</th><th>Sent to</th>"
-            f"<th>Depends on</th><th>Priority</th></tr></thead><tbody>{rows}</tbody></table></div>"
-        )
-    kinds = "".join(f"<li>{escape(EXECUTION[k])}: <b>{v}</b></li>" for k, v in by_exec.items())
-    nav = " · ".join(
-        f'<a href="#s{s}">{escape(STAGES[s].split(" - ")[0])}</a>' for s in (1, 2, 3, 4, 0)
+    order = (1, 2, 3, 4, 0)
+    tabs = "".join(
+        f'<a href="#s{s}">{escape(STAGES[s].split(" - ")[0])}'
+        f'<span class="count">{by_stage[s]}</span></a>'
+        for s in order
     )
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Onboarding task catalog</title>
-<style>
-body{{margin:0;font:15px/1.5 system-ui,sans-serif;color:#10131a;background:#fff}}
-main{{max-width:1400px;margin:0 auto;padding:24px 16px}}
-h1{{font-size:30px;margin:0 0 6px}} h2{{font-size:20px;margin:32px 0 8px}}
-.m{{color:#5a6070;font-size:13px;font-weight:400}}
-.sum{{display:flex;flex-wrap:wrap;gap:28px;margin:14px 0}} .sum ul{{margin:0;padding-left:18px}}
-.big{{font-size:28px;font-weight:700;color:#0b4f8a}}
-.scroll{{overflow-x:auto}} table{{border-collapse:collapse;width:100%;min-width:1000px}}
-th,td{{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #dde1e8}}
-th{{border-bottom:2px solid #10131a;font-size:13px}} td.c{{white-space:nowrap}}
-tr.ph td{{background:#fff7e0}}
-.tag{{display:inline-block;font-size:12px;padding:1px 7px;border-radius:9px;background:#e8f0f8;color:#0b4f8a;margin-top:4px}}
-.tag.ap{{background:#eef6ee;color:#1d6b2f}} .tag.sp{{background:#fbeaeb;color:#c1121f}} .tag.rd{{background:#f3ecfa;color:#5b2a86}}
-a{{color:#0b4f8a}}
-</style></head><body><main>
-<h1>Onboarding task catalog</h1>
-<div class="m">Read-only view of config/tasks.yaml (version {cat.version}) · JSON at <a href="/api/tasks">/api/tasks</a> · <a href="/preview">Schedule preview</a></div>
-<div class="sum">
-<div><div class="big">{len(active)}</div>named tasks<br><span class="m">+ {len(cat.tasks) - len(active)} placeholders</span></div>
-<div><div class="big">{by_stage[1]} / {by_stage[2]} / {by_stage[3]} / {by_stage[4]}</div>by stage 1 / 2 / 3 / 4</div>
-<div><ul>{kinds}</ul></div>
-</div>
-<div>{nav}</div>
-{"".join(sections)}
-</main></body></html>"""
+    sections = []
+    for stage in order:
+        rows = "".join(_row(t) for t in cat.tasks if t.stage == stage)
+        sections.append(
+            f'<section id="s{stage}">{rule(STAGES[stage])}'
+            '<div class="table"><div class="scroll"><table style="min-width:1100px"><thead><tr>'
+            "<th>ID</th><th>Task and agent action</th><th>Kind of help</th><th>Owner</th>"
+            "<th>Timing</th><th>Sent to</th><th>Depends on</th><th>Priority</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table></div></div></section>"
+        )
+    kinds = "<br>".join(f"{escape(EXECUTION[k])}: <b>{v}</b>" for k, v in by_exec.most_common())
+    cards = (
+        '<div class="cards">'
+        + stat_card(
+            "Named tasks",
+            len(active),
+            f"+ {len(cat.tasks) - len(active)} placeholders to confirm with HR",
+            hero=True,
+        )
+        + stat_card(
+            "By stage",
+            " / ".join(str(by_stage[s]) for s in (1, 2, 3, 4)),
+            "Stage 1 / 2 / 3 / 4",
+            tone="blue",
+        )
+        + f'<div class="card"><div class="label">Kind of help</div><div class="note">{kinds}</div></div>'
+        + "</div>"
+    )
+    body = f'{cards}<div class="tabs" style="margin-top:32px">{tabs}</div>{"".join(sections)}'
+    return layout(
+        "Task Catalog",
+        "catalog",
+        body,
+        subtitle=f"Read-only view of config/tasks.yaml (version {cat.version}) · "
+        '<a href="/api/tasks">JSON</a>',
+        actions=f'<a class="btn" href="/preview">Schedule Preview {icon("arrow")}</a>',
+    )

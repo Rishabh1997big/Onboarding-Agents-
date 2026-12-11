@@ -1,6 +1,6 @@
 """Schedule preview: run the engine for a joiner profile typed into the URL.
 
-No database yet: this shows what the engine would plan for a joiner, so HR
+Shows what the engine would plan for a joiner profile without saving it, so HR
 and developers can compare it with the tracker spreadsheet.
 """
 
@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 
 from .catalog import get_catalog
 from .engine import Health, JoinerProfile, WorkMode, assess_joiner, load_calendar, summarize
+from .ui import badge, icon, layout, role_label, rule, stat_card
 
 router = APIRouter()
 
@@ -24,16 +25,17 @@ EXAMPLE = {
     "today": date(2026, 12, 10),
 }
 
+# (label, badge tone, dot)
 HEALTH_LABEL = {
-    Health.OVERDUE: ("Overdue", "#c1121f", "#fbeaeb"),
-    Health.DUE_TODAY: ("Due today", "#9a5b00", "#fff1d6"),
-    Health.DUE_SOON: ("Due soon", "#9a5b00", "#fff7e0"),
-    Health.UPCOMING: ("Upcoming", "#10131a", "transparent"),
-    Health.DONE_ON_TIME: ("Done on time", "#1d6b2f", "#eef6ee"),
-    Health.DONE_LATE: ("Done late", "#9a5b00", "#fff7e0"),
-    Health.NO_FIXED_DATE: ("No fixed date", "#5a6070", "transparent"),
-    Health.NOT_APPLICABLE: ("Not applicable", "#9aa1b0", "transparent"),
-    Health.TO_BE_CONFIRMED: ("To be confirmed", "#9a5b00", "#fff7e0"),
+    Health.OVERDUE: ("Overdue", "red", True),
+    Health.DUE_TODAY: ("Due today", "amber", True),
+    Health.DUE_SOON: ("Due soon", "amber", False),
+    Health.UPCOMING: ("Upcoming", "blue", False),
+    Health.DONE_ON_TIME: ("Done on time", "green", True),
+    Health.DONE_LATE: ("Done late", "amber", True),
+    Health.NO_FIXED_DATE: ("No fixed date", "grey", False),
+    Health.NOT_APPLICABLE: ("Not applicable", "grey", True),
+    Health.TO_BE_CONFIRMED: ("To be confirmed", "amber", False),
 }
 STEP_LABEL = {
     "none": "",
@@ -102,78 +104,86 @@ def preview_page(
         if hide_na and a.health in (Health.NOT_APPLICABLE, Health.TO_BE_CONFIRMED):
             continue
         t = cat.get(a.code)
-        label, fg, bg = HEALTH_LABEL[a.health]
-        due = a.due_on.strftime("%d-%b-%Y (%a)") if a.due_on else ""
-        late = "" if a.working_days_late in (None, 0) else str(a.working_days_late)
-        dim = ' style="color:#9aa1b0"' if not a.applicable else ""
-        trs.append(
-            f"<tr{dim}><td class=c>{e(a.code)}</td><td>{e(t.name)}</td>"
-            f"<td>{e(a.owner.replace('_', ' ').capitalize())}</td>"
-            f"<td class=c>{e(due)}</td>"
-            f'<td><span class=h style="color:{fg};background:{bg}">{e(label)}</span></td>'
-            f"<td class=n>{late}</td><td>{e(STEP_LABEL[a.escalation])}</td>"
-            f"<td class=c>{e(', '.join(a.blocked_by))}</td></tr>"
+        label, tone, dot = HEALTH_LABEL[a.health]
+        due = (
+            f"{a.due_on:%a}, <b>{a.due_on.day} {a.due_on:%b %Y}</b>"
+            if a.due_on
+            else '<span class="m">-</span>'
         )
+        late = "" if a.working_days_late in (None, 0) else str(a.working_days_late)
+        step = STEP_LABEL[a.escalation]
+        trs.append(
+            f"<tr{' class=dim' if not a.applicable else ''}><td class=code>{e(a.code)}</td>"
+            f"<td>{e(t.name)}</td>"
+            f"<td>{e(role_label(a.owner))}</td>"
+            f"<td style='white-space:nowrap'>{due}</td>"
+            f"<td>{badge(label, tone, dot)}</td>"
+            f"<td class=num>{late}</td>"
+            f"<td>{badge(step, 'red' if 'Shweta' in step else 'amber') if step else ''}</td>"
+            f"<td class=code>{e(', '.join(a.blocked_by))}</td></tr>"
+        )
+    table = (
+        '<div class="table"><div class="scroll"><table style="min-width:1050px"><thead><tr>'
+        "<th>ID</th><th>Task</th><th>Owner</th><th>Due date</th><th>Health</th>"
+        "<th style='text-align:right'>Working days late</th><th>Escalation step now</th>"
+        f"<th>Waiting on</th></tr></thead><tbody>{''.join(trs)}</tbody></table></div></div>"
+        if trs
+        else '<div class="table"><div class="empty">No tasks to show.</div></div>'
+    )
 
-    def sel(name: str, value: str, options: list[tuple[str, str]]) -> str:
+    def field(label: str, control: str) -> str:
+        return f'<label class="field">{label}{control}</label>'
+
+    def sel(label: str, name: str, value: str, options: list[tuple[str, str]]) -> str:
         opts = "".join(
             f'<option value="{v}"{" selected" if v == value else ""}>{lab}</option>'
             for v, lab in options
         )
-        return (
-            f'<label>{name}<select name="{name.lower().replace(" ", "_")}">{opts}</select></label>'
-        )
+        return field(label, f'<select name="{name}">{opts}</select>')
 
     yn = [("true", "Yes"), ("false", "No")]
-    owners = ", ".join(
-        f"{e(k.replace('_', ' ').capitalize())} {v}" for k, v in s.overdue_by_owner.items()
-    )
-    holidays = len(cal.holidays)
+    form = f"""<form class="card form" method="get">
+{field("Offer accepted", f'<input type="date" name="offer" value="{offer}">')}
+{field("Date of joining", f'<input type="date" name="doj" value="{doj}">')}
+{field("Status as of", f'<input type="date" name="today" value="{today}">')}
+{sel("Work mode", "work_mode", work_mode, [("wfo", "WFO (office)"), ("wfh", "WFH")])}
+{sel("VTS", "vts", str(vts).lower(), yn)}
+{sel("Fresher", "fresher", str(fresher).lower(), yn)}
+{sel("Senior", "senior", senior, [("no", "No"), ("yes", "Yes"), ("unknown", "Not decided")])}
+{sel("Finance / HR", "finance_hr", str(finance_hr).lower(), yn)}
+{sel("Show", "hide_na", str(hide_na).lower(), [("false", "All tasks"), ("true", "Only applicable")])}
+<button class="btn" type="submit">Run</button></form>"""
+
+    owners = ", ".join(f"{e(role_label(k))} {v}" for k, v in s.overdue_by_owner.items())
     pct = "-" if s.on_time_to_day_one_pct is None else f"{s.on_time_to_day_one_pct}%"
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Schedule preview</title>
-<style>
-body{{margin:0;font:15px/1.5 system-ui,sans-serif;color:#10131a;background:#fff}}
-main{{max-width:1400px;margin:0 auto;padding:24px 16px}}
-h1{{font-size:30px;margin:0 0 6px}} a{{color:#0b4f8a}}
-.m{{color:#5a6070;font-size:13px}}
-form{{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:end;padding:14px;background:#f6f7f9;margin:16px 0}}
-label{{display:flex;flex-direction:column;font-size:13px;color:#5a6070;gap:3px}}
-input,select{{font:15px system-ui;padding:6px 8px;border:1px solid #c5cad3;border-radius:4px;min-height:38px}}
-button{{font:15px system-ui;padding:8px 16px;background:#0b4f8a;color:#fff;border:0;border-radius:4px;min-height:38px;cursor:pointer}}
-.sum{{display:flex;flex-wrap:wrap;gap:30px;margin:8px 0 18px}}
-.big{{font-size:28px;font-weight:700;color:#0b4f8a}} .big.r{{color:#c1121f}}
-.scroll{{overflow-x:auto}} table{{border-collapse:collapse;width:100%;min-width:980px}}
-th,td{{text-align:left;vertical-align:top;padding:7px 8px;border-bottom:1px solid #dde1e8}}
-th{{border-bottom:2px solid #10131a;font-size:13px}} td.c{{white-space:nowrap}} td.n{{text-align:right}}
-.h{{display:inline-block;padding:1px 8px;border-radius:9px;font-size:13px;white-space:nowrap}}
-</style></head><body><main>
-<h1>Schedule preview</h1>
-<div class="m">What the engine plans for one joiner, as of the chosen date. No database yet: nothing is saved or sent.
-Defaults are the tracker's example joiner. <a href="/">Task catalog</a></div>
-<form method="get">
-<label>Offer accepted<input type="date" name="offer" value="{offer}"></label>
-<label>Date of joining<input type="date" name="doj" value="{doj}"></label>
-<label>Status as of<input type="date" name="today" value="{today}"></label>
-{sel("Work mode", work_mode, [("wfo", "WFO (office)"), ("wfh", "WFH")])}
-{sel("VTS", str(vts).lower(), yn)}
-{sel("Fresher", str(fresher).lower(), yn)}
-{sel("Senior", senior, [("no", "No"), ("yes", "Yes"), ("unknown", "Not decided")])}
-{sel("Finance HR", str(finance_hr).lower(), yn)}
-{sel("Hide NA", str(hide_na).lower(), [("false", "Show all"), ("true", "Hide not applicable")])}
-<button type="submit">Run</button>
-</form>
-<div class="sum">
-<div><div class="big">{s.applicable}</div>tasks apply</div>
-<div><div class="big r">{s.overdue}</div>overdue<br><span class="m">{owners or "none"}</span></div>
-<div><div class="big">{s.due_today}</div>due today</div>
-<div><div class="big">{s.due_soon}</div>due in 3 days</div>
-<div><div class="big">{s.completion_pct}%</div>complete</div>
-<div><div class="big">{pct}</div>on time to day one<br><span class="m">target 95%</span></div>
-<div><div class="big">{holidays}</div>holidays loaded<br><span class="m">config/holidays.yaml</span></div>
-</div>
-<div class="scroll"><table><thead><tr><th>ID</th><th>Task</th><th>Owner</th><th>Due date</th>
-<th>Health</th><th>Working days late</th><th>Escalation step now</th><th>Waiting on</th></tr></thead>
-<tbody>{"".join(trs)}</tbody></table></div>
-</main></body></html>"""
+    hero = stat_card(
+        "Tasks that apply",
+        s.applicable,
+        f"{s.completion_pct}% complete · joining {doj.day} {doj:%b %Y}",
+        hero=True,
+    )
+    cards = (
+        f'<div class="cards two">{hero}'
+        + stat_card(
+            "Overdue",
+            s.overdue,
+            owners or "Nothing overdue",
+            tone="red" if s.overdue else "blue",
+        )
+        + "</div>"
+        + '<div class="cards" style="margin-top:20px">'
+        + stat_card("Due today", s.due_today)
+        + stat_card("Due in 3 days", s.due_soon)
+        + stat_card("On time to day one", pct, "Target 95%")
+        + stat_card("Holidays loaded", len(cal.holidays), "config/holidays.yaml")
+        + "</div>"
+    )
+    return layout(
+        "Schedule Preview",
+        "preview",
+        f"{form}{rule('Status')}{cards}{rule('Tasks')}{table}",
+        subtitle="What the engine plans for one joiner, as of the chosen date. Nothing is "
+        "saved or sent. Defaults are the tracker's example joiner.",
+        actions=f'<a class="btn ghost" href="/">Task Catalog {icon("arrow")}</a>',
+        band=True,
+    )

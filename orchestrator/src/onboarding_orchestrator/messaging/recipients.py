@@ -27,7 +27,7 @@ class Recipient:
     address: str
 
 
-def recipients(s: Session, j: Joiner, role: str, today: date, settings: Settings):
+def recipients(s: Session, j: Joiner | None, role: str, today: date, settings: Settings):
     """Where a role's message goes for this joiner; [] if nobody is set up for it."""
     if role == "new_joiner":
         if j.chat_user_id and today >= j.doj:  # has a Workspace account: Chat, with buttons

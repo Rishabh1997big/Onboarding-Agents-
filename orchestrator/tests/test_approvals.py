@@ -300,5 +300,5 @@ def test_dashboard_api_decides(client, db, approval):
     )
     r = client.post(f"/api/approvals/{approval.id}/decision", json={"decision": "approve"})
     assert (r.status_code, r.json()["outcome"]) == (200, "approved")
-    assert r.json()["approval"]["decided_by"] == "api"
+    assert r.json()["approval"]["decided_by"] == "dash:hr@bigsteptech.com"
     assert len(rows(db, "|ONB-038|approved|")) == 1

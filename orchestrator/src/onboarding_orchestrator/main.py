@@ -1,7 +1,8 @@
 """onboarding-orchestrator FastAPI app.
 
-For now it serves the task catalog (`/`, `/api/tasks`), the engine's
-schedule preview (`/preview`, `/api/preview`) and `/healthz` for Cloud Run.
+Serves the task catalog (`/`, `/api/tasks`), the schedule preview (`/preview`),
+the dashboard APIs (signed-in staff only, security/dashboard.py), the routes
+Cloud Tasks / Scheduler / the Chat router call (OIDC), and `/healthz` (open).
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from html import escape
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from .approvals.api import router as approvals_router
@@ -20,6 +21,8 @@ from .joiners.api import router as joiners_router
 from .messaging.api import router as tasks_router
 from .people.api import router as people_router
 from .preview import router as preview_router
+from .reports.api import router as reports_router
+from .security import get_viewer
 from .ui import badge, icon, layout, role_label, rule, stat_card
 
 
@@ -31,11 +34,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="onboarding-orchestrator", version="0.1.0", lifespan=lifespan)
-app.include_router(preview_router)
+STAFF = [Depends(get_viewer)]
+app.include_router(preview_router, dependencies=STAFF)
 app.include_router(joiners_router)
 app.include_router(people_router)
 app.include_router(approvals_router)
 app.include_router(tasks_router)
+app.include_router(reports_router)
 
 STAGES = {
     1: "Stage 1 - Offer accepted",
@@ -58,7 +63,7 @@ def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/api/tasks")
+@app.get("/api/tasks", dependencies=STAFF)
 def list_tasks(
     stage: int | None = Query(default=None, ge=0, le=4),
     include_placeholders: bool = True,
@@ -71,7 +76,7 @@ def list_tasks(
     ]
 
 
-@app.get("/api/tasks/{code}")
+@app.get("/api/tasks/{code}", dependencies=STAFF)
 def get_task(code: str) -> dict:
     try:
         return get_catalog().get(code.upper()).model_dump(mode="json")
@@ -119,7 +124,7 @@ def _row(t: Task) -> str:
     )
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse, dependencies=STAFF)
 def catalog_page() -> str:
     cat = get_catalog()
     active = cat.active

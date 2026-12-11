@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from ..approvals import cards
 from ..catalog.schema import PERSON_ROLES, Action, ActionKind, AppliesTo, DoneWhen, Task
-from ..clients import TaskQueue
+from ..clients import TaskQueue, ask, get_agent
 from ..db import (
     Approval,
     Audience,
@@ -508,6 +508,7 @@ def perform(env: Env, j: Joiner, inst: TaskInstance, task: Task, st: ActionState
     if plan.session_at is not None:
         inst.session_at = plan.session_at
     if plan.draft is not None:
+        _improve_draft(env, j, task, plan)
         ids += _create_approval(env, j, inst, task, plan)
     for row in plan.rows:
         new = enqueue(env.s, actor=ACTOR, **row)
@@ -526,6 +527,35 @@ def perform(env: Env, j: Joiner, inst: TaskInstance, task: Task, st: ActionState
         {"code": task.code, "action": st.index, "kind": st.kind, "phase": st.phase, "outbox": ids},
     )
     return ids
+
+
+def _improve_draft(env: Env, j: Joiner, task: Task, plan: Plan) -> None:
+    """The agent rewords the template's text (keeping every link and fact; checked by
+    the agent service). The approver sees and decides on the result; without the
+    agent the template's text goes as it is."""
+    draft = plan.draft
+    better = ask(
+        env.s,
+        get_agent(),
+        "drafter",
+        {
+            "task_code": task.code,
+            "task_name": task.name,
+            "subject": draft["subject"],
+            "body": draft["body"],
+            "tone": "friendly",
+            "facts": {"joiner_first": j.name.split()[0], "joining_date": j.doj.isoformat()},
+        },
+    )
+    if better is None:
+        draft["written_by"] = "template"
+        return
+    draft["template"] = {"subject": draft["subject"], "body": draft["body"]}
+    draft["subject"], draft["body"], draft["written_by"] = (
+        better["subject"],
+        better["body"],
+        "agent",
+    )
 
 
 def _create_approval(env: Env, j: Joiner, inst, task: Task, plan: Plan) -> list[int]:

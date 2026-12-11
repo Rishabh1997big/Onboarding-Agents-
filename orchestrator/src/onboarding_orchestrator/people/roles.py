@@ -19,3 +19,5 @@ JOINER_PEOPLE = {
 # Never stored on a person: the joiner, the joiners of the month (a batch), the agent.
 NOT_A_STAFF_ROLE = frozenset({"new_joiner", "month_joiners", "hr_ai_agent"})
 STAFF_ROLES = PERSON_ROLES - NOT_A_STAFF_ROLE - set(JOINER_PEOPLE)
+# HR: may change joiners and people in the dashboard, and answer or close any task.
+HR_ROLES = frozenset({"pratishtha", "shweta", "hr_team"})

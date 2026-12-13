@@ -34,6 +34,19 @@ DRIVE = "https://www.googleapis.com/auth/drive"
 DIRECTORY_USER = "https://www.googleapis.com/auth/admin.directory.user"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 
+# Every scope asked for by domain-wide delegation: the list to allow in the Admin
+# console (deploy/setup-iam.sh prints it).
+DELEGATED_SCOPES = (
+    GMAIL_SEND,
+    CALENDAR_EVENTS,
+    CHAT_MEMBERSHIPS,
+    CHAT_MEMBERSHIPS_APP,
+    CHAT_SPACES_CREATE,
+    SHEETS,
+    DRIVE,
+    DIRECTORY_USER,
+)
+
 
 def default_credentials():
     credentials, _ = google.auth.default(scopes=[CLOUD_PLATFORM])

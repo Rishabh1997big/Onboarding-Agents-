@@ -264,8 +264,12 @@ Schema changes go through Alembic migrations.
 | Admin Directory | job title, manager, team (ONB-027) |
 | **Sheets (to confirm)** | Resource Management, anniversary, birthday and order sheets (ONB-014, 027, 036). Not in the review's list; Drive scope alone may not be enough for cell updates. |
 
-**Dashboard sign-in (`security/dashboard.py`).** Cloud Run sits behind Identity-Aware Proxy
-(`DASHBOARD_AUTH=iap`). IAP signs the user in with Google and adds `X-Goog-IAP-JWT-Assertion`;
+**Dashboard sign-in (`security/dashboard.py`).** The dashboard is its own Cloud Run service,
+`onboarding-dashboard`, from the orchestrator's image, behind Identity-Aware Proxy
+(`DASHBOARD_AUTH=iap`; who may sign in: `DASHBOARD_ACCESS` in `deploy.env`). The orchestrator
+service itself is not behind IAP: Scheduler, Cloud Tasks and Pub/Sub call it with OIDC tokens
+whose audience is its URL, and IAP does not accept those, so on it the dashboard pages refuse
+every request (no IAP header). IAP signs the user in with Google and adds `X-Goog-IAP-JWT-Assertion`;
 the service checks it again (issuer IAP, audience `IAP_AUDIENCE`), so a request that bypasses IAP
 is refused. "IAP, staff" in the route table means:
 
@@ -316,8 +320,10 @@ Secret Manager, only the invoker SA may call it); the Pub/Sub push subscription 
 the six Scheduler jobs from `schedule` in `config/rules.yaml`. Every step creates what is
 missing and updates what exists, so it is safe to run again. `DRY_RUN=1 ./deploy.sh` prints every
 change and makes none. Cloud Run URLs are worked out before the first deploy
-(`https://<service>-<project number>.<region>.run.app`). Not in `deploy.sh`: project-level IAM
-roles and domain-wide delegation (OA-4), IAP for the dashboard (OA-3).
+(`https://<service>-<project number>.<region>.run.app`). Before the first deploy, `deploy/setup-iam.sh`
+(once, by a project IAM admin) creates the service accounts and grants their roles; what it cannot
+do (domain-wide delegation in the Admin console, roles on service accounts of other projects) it
+prints with the exact values.
 
 **Tests:** every Google client, the HRMS client, Cloud Tasks and the agent's `/invoke` are stubbed. The
 engine is tested against the tracker PDF's own dates for the example joiner (DOJ 04-Jan-2027).

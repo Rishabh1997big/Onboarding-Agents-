@@ -323,7 +323,7 @@ change and makes none. Cloud Run URLs are worked out before the first deploy
 (`https://<service>-<project number>.<region>.run.app`). Before the first deploy, `deploy/setup-iam.sh`
 (once, by a project IAM admin) creates the service accounts and grants their roles; what it cannot
 do (domain-wide delegation in the Admin console, roles on service accounts of other projects) it
-prints with the exact values.
+prints with the exact values. `deploy/setup-db.sh` (once) creates the Cloud SQL instance, database, user and its password secret. Staging step by step: `docs/STAGING.md`.
 
 **Tests:** every Google client, the HRMS client, Cloud Tasks and the agent's `/invoke` are stubbed. The
 engine is tested against the tracker PDF's own dates for the example joiner (DOJ 04-Jan-2027).

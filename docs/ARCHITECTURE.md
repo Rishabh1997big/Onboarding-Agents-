@@ -72,6 +72,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 |---|---|---|---|
 | `POST /jobs/sweep` | Cloud Scheduler (every 15 min, 9:00–19:59 on weekdays; `schedule.sweep` in `config/rules.yaml`) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
 | `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day (call every day; the route decides) | OIDC | Build the report (`reports/`) and queue it once per day / week / month; `not_due` on other days |
+| `POST /jobs/sync-joiners` | Cloud Scheduler (hourly, working hours) | OIDC | New rows of the recruiter's master sheet (`SHEET_MASTER_ID`) with a joining date today or later become joiners (`joiners/sheet_sync.py`); existing joiners and past joiners are never touched; unreadable rows are reported by row number |
 | `GET /api/reports/{kind}?on=` | Dashboard | IAP, staff | What the report says (or would say on `on`), without sending |
 | `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (8:00 welcome, 9:30 laptop check, 4:00 PM checklist) |
 | `POST /tasks/dispatch/{outbox_id}` | Cloud Tasks | OIDC | Send one outbox message after the safety checks |
@@ -113,7 +114,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 
 ### 2.3 Main flows
 
-**A. New joiner:** HR adds the joiner (dashboard, or a sync from the master sheet). The orchestrator
+**A. New joiner:** HR adds the joiner on the dashboard, or the recruiter's row in the master sheet is picked up by `/jobs/sync-joiners`. The orchestrator
 creates the task instances and due dates and writes an audit event. Nothing is sent yet.
 
 **B. Sweep (Cloud Scheduler → `/jobs/sweep`, `messaging/reminders.py`):** for each active joiner and
@@ -263,8 +264,12 @@ Schema changes go through Alembic migrations.
 | Admin Directory | job title, manager, team (ONB-027) |
 | **Sheets (to confirm)** | Resource Management, anniversary, birthday and order sheets (ONB-014, 027, 036). Not in the review's list; Drive scope alone may not be enough for cell updates. |
 
-**Dashboard sign-in (`security/dashboard.py`).** Cloud Run sits behind Identity-Aware Proxy
-(`DASHBOARD_AUTH=iap`). IAP signs the user in with Google and adds `X-Goog-IAP-JWT-Assertion`;
+**Dashboard sign-in (`security/dashboard.py`).** The dashboard is its own Cloud Run service,
+`onboarding-dashboard`, from the orchestrator's image, behind Identity-Aware Proxy
+(`DASHBOARD_AUTH=iap`; who may sign in: `DASHBOARD_ACCESS` in `deploy.env`). The orchestrator
+service itself is not behind IAP: Scheduler, Cloud Tasks and Pub/Sub call it with OIDC tokens
+whose audience is its URL, and IAP does not accept those, so on it the dashboard pages refuse
+every request (no IAP header). IAP signs the user in with Google and adds `X-Goog-IAP-JWT-Assertion`;
 the service checks it again (issuer IAP, audience `IAP_AUDIENCE`), so a request that bypasses IAP
 is refused. "IAP, staff" in the route table means:
 
@@ -312,11 +317,13 @@ Build (`deploy/cloudbuild.yaml`, tagged with the git commit); create the Cloud T
 `alembic upgrade head` as the Cloud Run job `onboarding-migrate`; deploy the agent (private, only
 the runtime SA may invoke it) and the orchestrator (Cloud SQL over its socket, `DB_PASSWORD` from
 Secret Manager, only the invoker SA may call it); the Pub/Sub push subscription to `/events`; and
-the five Scheduler jobs from `schedule` in `config/rules.yaml`. Every step creates what is
+the six Scheduler jobs from `schedule` in `config/rules.yaml`. Every step creates what is
 missing and updates what exists, so it is safe to run again. `DRY_RUN=1 ./deploy.sh` prints every
 change and makes none. Cloud Run URLs are worked out before the first deploy
-(`https://<service>-<project number>.<region>.run.app`). Not in `deploy.sh`: project-level IAM
-roles and domain-wide delegation (OA-4), IAP for the dashboard (OA-3).
+(`https://<service>-<project number>.<region>.run.app`). Before the first deploy, `deploy/setup-iam.sh`
+(once, by a project IAM admin) creates the service accounts and grants their roles; what it cannot
+do (domain-wide delegation in the Admin console, roles on service accounts of other projects) it
+prints with the exact values.
 
 **Tests:** every Google client, the HRMS client, Cloud Tasks and the agent's `/invoke` are stubbed. The
 engine is tested against the tracker PDF's own dates for the example joiner (DOJ 04-Jan-2027).

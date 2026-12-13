@@ -6,6 +6,7 @@ Run through the orchestrator's environment (it has PyYAML):
 Commands
   vars <deploy.env>                    shell `export` lines for every setting (quoted)
   schedule <rules.yaml>                one line per Scheduler job: name, route, cron (tab-separated)
+  scopes                               the domain-wide delegation scopes, comma-separated
   env-file <deploy.env> <out> <service> [KEY=VALUE ...]
                                        the service's runtime settings as a YAML env-vars file
                                        for `gcloud run deploy --env-vars-file`; KEY=VALUE adds
@@ -44,10 +45,7 @@ RUNTIME = {
         "CHAT_APP_ID",
         "CHAT_ROUTER_URL",
         "CHAT_ROUTER_SERVICE_ACCOUNT",
-        "DASHBOARD_AUTH",
-        "DASHBOARD_URL",
         "DASHBOARD_ADMINS",
-        "IAP_AUDIENCE",
         "HRMS_BASE_URL",
         "EMAIL_*",
         "CHAT_SPACE_*",
@@ -99,6 +97,7 @@ def cmd_schedule(path: str) -> None:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     sched = data["schedule"]
     print(f"onboarding-sweep\t/jobs/sweep\t{sched['sweep']}")
+    print(f"onboarding-sync-joiners\t/jobs/sync-joiners\t{sched['sync_joiners']}")
     for kind in REPORTS:
         print(f"onboarding-report-{kind}\t/jobs/reports/{kind}\t{sched['reports'][kind]}")
 
@@ -123,8 +122,16 @@ def cmd_env_file(path: str, out: str, service: str, extra: list[str]) -> None:
     )
 
 
+def cmd_scopes() -> None:
+    from onboarding_orchestrator.clients.google_auth import DELEGATED_SCOPES
+
+    print(",".join(DELEGATED_SCOPES))
+
+
 def main(argv: list[str]) -> None:
-    if len(argv) >= 2 and argv[0] == "vars":
+    if argv[:1] == ["scopes"]:
+        cmd_scopes()
+    elif len(argv) >= 2 and argv[0] == "vars":
         cmd_vars(argv[1])
     elif len(argv) >= 2 and argv[0] == "schedule":
         cmd_schedule(argv[1])

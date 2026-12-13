@@ -19,5 +19,48 @@ services:
       timeout: 3s
       retries: 30
 
+  # Both services, built from their Dockerfiles, against stubs (nothing is sent):
+  #   docker compose --profile app up -d --build
+  # Then http://127.0.0.1:8090/healthz (orchestrator) and http://127.0.0.1:8091/healthz (agent).
+  orchestrator:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: orchestrator/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://onboarding:onboarding@db:5432/onboarding
+      APP_ENV: development
+      USE_STUB_CLIENTS: "true"
+      ONBOARDING_ENABLED: "false"
+      ONBOARDING_SEND_ENABLED: "false"
+      ALLOW_UNAUTHENTICATED_DEV: "true"   # local only
+      AGENT_URL: http://agent:8080
+    ports:
+      - "127.0.0.1:8090:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  agent:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    environment:
+      MODEL_STUB: "true"                   # no Gemini call locally
+      ALLOW_UNAUTHENTICATED_DEV: "true"   # local only
+    ports:
+      - "127.0.0.1:8091:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   onboarding-pg:

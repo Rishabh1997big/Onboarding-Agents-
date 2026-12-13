@@ -1,0 +1,22 @@
+# Both images build from the repo root (docker build -f <service>/Dockerfile .).
+# Keep secrets and local state out of the build context.
+.env
+.env.*
+deploy.env
+secrets/
+*.pem
+*service-account*.json
+.mcp.json
+
+.git/
+.claude/
+.vscode/
+.idea/
+docs/
+
+**/.venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.ruff_cache/
+**/tests/

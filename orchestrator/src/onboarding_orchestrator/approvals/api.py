@@ -1,6 +1,6 @@
 """Approval routes.
 
-/api/approvals                 the dashboard: list pending, decide (no sign-in yet: step 5).
+/api/approvals                 the dashboard: list pending, decide (signed-in approver only).
 POST /chat/actions             the 1:1 router forwards card clicks with app=onboarding.
     Body: the raw Chat add-on event (chat.buttonClickedPayload, chat.user,
     commonEventObject.parameters), as the HR agent receives it. The answer replaces
@@ -25,7 +25,9 @@ from ..joiners.api import get_planner
 from ..joiners.service import Invalid, NotFound, Planner
 from ..messaging.dispatcher import get_now
 from ..messaging.reminders import schedule_queued
+from ..people.roles import HR_ROLES
 from ..security import require_router_oidc
+from ..security.dashboard import Viewer, get_viewer
 from ..settings import Settings, get_settings
 from . import cards
 from .service import Actor, decide, find_person, may_act, pending
@@ -54,7 +56,9 @@ class DecisionIn(BaseModel):
 
 
 @router.get("/api/approvals")
-def list_pending(s: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def list_pending(
+    s: Session = Depends(get_db), viewer: Viewer = Depends(get_viewer)
+) -> list[dict[str, Any]]:
     """Approvals not yet approved or rejected (including those on hold)."""
     return [_approval(a) for a in pending(s)]
 
@@ -68,10 +72,13 @@ def decide_api(
     planner: Planner = Depends(get_planner),
     queue: TaskQueue = Depends(get_task_queue),
     now: datetime = Depends(get_now),
+    viewer: Viewer = Depends(get_viewer),
 ) -> dict[str, Any]:
-    d = decide(
-        s, approval_id, body.decision, Actor("api", check_role=False), planner, now, settings
-    )
+    """Only a person holding the approver role may decide (as from the Chat card)."""
+    actor = Actor(viewer.actor, email=viewer.email, check_role=viewer.verified)
+    d = decide(s, approval_id, body.decision, actor, planner, now, settings)
+    if d.outcome == "not_allowed":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, d.message)
     if d.outcome == "not_found":
         raise HTTPException(status.HTTP_404_NOT_FOUND, d.message)
     if d.outcome == "inactive":
@@ -171,9 +178,6 @@ def _task_click(s, fn, params, actor: Actor, planner: Planner):
         s.rollback()
         return str(e), [], []
     return f"Answer recorded: {answer}", [("By", name), ("Task", inst.task_code)], []
-
-
-HR_ROLES = frozenset({"pratishtha", "shweta"})  # may answer or close any task
 
 
 def _task_roles(task) -> set[str]:

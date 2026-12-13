@@ -63,7 +63,7 @@ def test_complete_task_then_dashboard_moves(client, joiner_id):
         json={"status": "completed", "completed_on": "2026-12-08"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["completed_by"] == "api"
+    assert r.json()["completed_by"] == "dash:hr@bigsteptech.com"
     s = client.get(f"/api/joiners/{joiner_id}", params=TODAY).json()["summary"]
     assert (s["completed"], s["overdue"]) == (1, 4)
     events = [a["event"] for a in client.get(f"/api/joiners/{joiner_id}/audit").json()]

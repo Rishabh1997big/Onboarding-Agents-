@@ -1,7 +1,7 @@
 """/api/joiners: create joiners, change their details, mark tasks done.
 
-No sign-in yet: the actor is recorded as "api". Dashboard sign-in (IAP) comes
-with step 5, and the service must not be deployed before then.
+Signed-in staff only (security/dashboard.py): everyone reads; changes are HR's,
+and the audit log names the person (dash:<email>).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from ..db import Joiner, JoinerStatus, get_session
 from ..engine import Assessment, Summary, load_calendar
 from ..messaging.actions import status_of
 from ..messaging.dispatcher import get_now
+from ..security.dashboard import Viewer, get_viewer, require_hr
 from ..settings import Settings, get_settings
 from . import service
 from .schemas import (
@@ -29,8 +30,7 @@ from .schemas import (
 )
 from .service import Conflict, Invalid, NotFound, Planner
 
-router = APIRouter(prefix="/api/joiners", tags=["joiners"])
-ACTOR = "api"
+router = APIRouter(prefix="/api/joiners", tags=["joiners"], dependencies=[Depends(get_viewer)])
 
 
 def get_planner() -> Planner:
@@ -79,9 +79,10 @@ def create(
     today: date | None = None,
     s: Session = Depends(get_session),
     planner: Planner = Depends(get_planner),
+    viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
     try:
-        j = service.create_joiner(s, body, planner, ACTOR)
+        j = service.create_joiner(s, body, planner, viewer.actor)
     except (Conflict, Invalid) as e:
         raise _errors(e) from e
     return _view(j, planner, today or service.today_ist(), with_tasks=False)
@@ -119,9 +120,10 @@ def update(
     today: date | None = None,
     s: Session = Depends(get_session),
     planner: Planner = Depends(get_planner),
+    viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
     try:
-        j = service.update_joiner(s, joiner_id, body, planner, ACTOR)
+        j = service.update_joiner(s, joiner_id, body, planner, viewer.actor)
     except (NotFound, Conflict, Invalid) as e:
         raise _errors(e) from e
     return _view(j, planner, today or service.today_ist(), with_tasks=True)
@@ -133,9 +135,12 @@ def set_task(
     code: str,
     body: TaskStatusUpdate,
     s: Session = Depends(get_session),
+    viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
     try:
-        inst = service.set_task_status(s, joiner_id, code, body.status, body.completed_on, ACTOR)
+        inst = service.set_task_status(
+            s, joiner_id, code, body.status, body.completed_on, viewer.actor
+        )
     except (NotFound, Invalid) as e:
         raise _errors(e) from e
     return {
@@ -154,11 +159,12 @@ def set_outcome(
     body: TaskOutcomeUpdate,
     s: Session = Depends(get_session),
     planner: Planner = Depends(get_planner),
+    viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
     """Record a task's answer. Its alerts are queued by the next reminder sweep
     (POST /jobs/sweep, every few minutes)."""
     try:
-        inst = service.set_task_outcome(s, joiner_id, code, body.outcome, planner, ACTOR)
+        inst = service.set_task_outcome(s, joiner_id, code, body.outcome, planner, viewer.actor)
     except (NotFound, Invalid) as e:
         raise _errors(e) from e
     return {
@@ -175,9 +181,10 @@ def set_session(
     code: str,
     body: TaskSessionUpdate,
     s: Session = Depends(get_session),
+    viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
     try:
-        inst = service.set_task_session(s, joiner_id, code, body.starts_at, ACTOR)
+        inst = service.set_task_session(s, joiner_id, code, body.starts_at, viewer.actor)
     except (NotFound, Invalid) as e:
         raise _errors(e) from e
     return {"joiner_id": joiner_id, "code": inst.task_code, "session_at": inst.session_at}
@@ -189,12 +196,13 @@ def background_check(
     body: BackgroundCheckResult,
     s: Session = Depends(get_session),
     planner: Planner = Depends(get_planner),
+    viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
     """Record the background-check result (ONB-003). The next sweep sends the
     Approve / Hold / Reject question; a concern alerts Shweta and Niranjan."""
     try:
         inst = service.record_background_check(
-            s, joiner_id, body.report_file_id, body.summary, body.concerns, planner, ACTOR
+            s, joiner_id, body.report_file_id, body.summary, body.concerns, planner, viewer.actor
         )
     except (NotFound, Invalid) as e:
         raise _errors(e) from e

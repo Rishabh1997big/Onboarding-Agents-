@@ -71,37 +71,45 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 | Route | Called by | Auth | Purpose |
 |---|---|---|---|
 | `POST /jobs/sweep` | Cloud Scheduler (every 5 min) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
-| `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day | OIDC | Build the report (summary text from the agent) and send it |
+| `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day (call every day; the route decides) | OIDC | Build the report (`reports/`) and queue it once per day / week / month; `not_due` on other days |
+| `GET /api/reports/{kind}?on=` | Dashboard | IAP, staff | What the report says (or would say on `on`), without sending |
 | `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (8:00 welcome, 9:30 laptop check, 4:00 PM checklist) |
 | `POST /tasks/dispatch/{outbox_id}` | Cloud Tasks | OIDC | Send one outbox message after the safety checks |
 | `POST /chat/actions` | 1:1 Chat router (card buttons with `app=onboarding`) | OIDC, only `CHAT_ROUTER_SERVICE_ACCOUNT` | Raw Chat add-on click event (as the HR agent gets it); the answer replaces the card. `ob_approve` / `ob_hold` / `ob_reject` decide an approval (only a person holding the approver role); `ob_yes` / `ob_no` / `ob_match` / `ob_mismatch` record a task answer; `ob_done` completes a task; `ob_edit` waits for the agent. The router's allowlist for `onboarding` must list the same `fn` names |
-| `/api/approvals` | Dashboard | Google sign-in (step 5) | Pending approvals (incl. on hold); `POST /{id}/decision` approve / hold / reject |
+| `/api/approvals` | Dashboard | IAP, staff | Pending approvals (incl. on hold); `POST /{id}/decision` approve / hold / reject |
 | `POST /chat/peer` (TBC) | Router, through `PEER_MESSAGE_URLS` | router auth (TBC) | @mentions of the onboarding assistant |
 | `POST /events` | Pub/Sub push (Workspace Events) | OIDC | Joiner replies in Chat → reply agent → answer or route |
-| `GET /` dashboard | HR (secondary view) | Google sign-in (IAP or OAuth) | Every joiner, every step, late items |
+| `GET /` dashboard, `/preview`, `/api/tasks` | HR (secondary view) | IAP, staff | Every joiner, every step, late items |
+| `GET /api/me` | Dashboard | IAP, staff | Who is signed in and whether they are HR (to hide HR-only buttons) |
 | `GET /healthz` | Cloud Run | none | Liveness |
-| `/api/joiners` (+ `/{id}/tasks/{code}`, `/outcome`, `/session`, `/people`) | Dashboard | Google sign-in (step 5) | Joiners, task status, answers, session times; `manager_id`, `mentor_id` ... assign people; `/people` lists who fills each role and what is `missing` |
-| `POST /api/joiners/{id}/background-check` | Dashboard (Ongrid later) | Google sign-in (step 5) | `{report_file_id, summary, concerns}` for ONB-003: kept on the task; `concerns: true` records `concern_found` (alerts Shweta and Niranjan); ONB-002 is marked done |
-| `GET /api/joiners/{id}/actions` | Dashboard | Google sign-in (step 5) | Every agent action of the joiner: `due` / `scheduled` / `waiting` (with the reason, e.g. `missing link_handbook`, `waiting for ONB-005`) / `ran` / `missed` / `done` |
-| `/api/people` | Dashboard | Google sign-in (step 5) | Staff: name, email, Chat ID, fixed roles (`pratishtha`, `akash` ...). Chat ID set = messages by Chat |
+| `/api/joiners` (+ `/{id}/tasks/{code}`, `/outcome`, `/session`, `/people`) | Dashboard | IAP, staff | Joiners, task status, answers, session times; `manager_id`, `mentor_id` ... assign people; `/people` lists who fills each role and what is `missing` |
+| `POST /api/joiners/{id}/background-check` | Dashboard (Ongrid later) | IAP, staff | `{report_file_id, summary, concerns}` for ONB-003: kept on the task; `concerns: true` records `concern_found` (alerts Shweta and Niranjan); ONB-002 is marked done |
+| `GET /api/joiners/{id}/actions` | Dashboard | IAP, staff | Every agent action of the joiner: `due` / `scheduled` / `waiting` (with the reason, e.g. `missing link_handbook`, `waiting for ONB-005`) / `ran` / `missed` / `done` |
+| `/api/people` | Dashboard | IAP, staff | Staff: name, email, Chat ID, fixed roles (`pratishtha`, `akash` ...). Chat ID set = messages by Chat |
 
 ### 2.2 Service 2: `onboarding-agent` (Google ADK + Gemini on Vertex)
 - Model `gemini-3.5-flash-lite` on Vertex AI, using the service's own service account (no API key).
 - **Private** Cloud Run service; only the orchestrator may call `POST /invoke`, with an OIDC token.
 - **One agent per job, fixed JSON output only:**
 
-| Agent | Input | Output schema |
-|---|---|---|
-| `drafter` | template id, joiner facts, tone | `{subject, body}` |
-| `reply` | joiner message, joiner context | `{scope, intent, reply}` |
-| `summarizer` | report data (counts, late items) | `{headline, body}` (proposed; TBC with the team) |
+| Agent | Input | Output schema | Checked before it leaves the service | Used for |
+|---|---|---|---|---|
+| `drafter` | task, the template's subject and body, tone, facts | `{scope, subject, body}` | every link and email address of the input kept, none added | every `draft` action: the approver decides on the agent's wording (`draft.written_by`, the template's text kept in `draft.template`) |
+| `reply` | joiner message, facts, offered intents | `{scope, intent, reply}` | intent is one offered or none; no links; not `IN_SCOPE` → fixed reply | joiner replies (flow F, not wired yet) |
+| `summarizer` | report kind, subject, body | `{scope, headline, body}` | every number it writes is in the report | a short summary on top of each report |
 
 - **Scope floor, the same as the other agents:** `scope ∈ IN_SCOPE | OUT_OF_SCOPE | PROMPT_INJECTION`.
   Off-topic or injection gets a **fixed text** reply, and every field has a length cap.
 - **The model never picks recipients or actions.** `intent` comes from a fixed list per task in the
   catalog; the orchestrator maps it to an action. Anything off the list is treated as `OUT_OF_SCOPE`.
-- The orchestrator **validates every response against the schema**. An invalid response is retried
-  once, then falls back to a fixed template or to HR, and is logged.
+- **Every answer is parsed into its schema and checked** (table above) by the agent service. A
+  failure is retried once; then `/invoke` answers `ok: false` and the orchestrator keeps its fixed
+  text. Obvious injection ("ignore previous instructions" ...) is caught before the model is called.
+- ADK: one `LlmAgent` per job with `output_schema`, no history (`include_contents="none"`), no tools,
+  no transfer, temperature 0.2; a fresh in-memory session per call (`agent/src/onboarding_agent/model.py`).
+- Orchestrator side (`clients/agent.py`): calls only when `AGENT_URL` is set and
+  `USE_STUB_CLIENTS=false`; each call is logged in `ai_calls` (input hash, not the input); an
+  unreachable or refusing agent never blocks a sweep or a report.
 
 ### 2.3 Main flows
 
@@ -187,6 +195,19 @@ task the agent does has a list of actions. Kinds: `message`, `question` (answer 
    updated or appended (columns found by header text), Drive copies only if the name is not in the
    folder, Directory updates return the user id, kept as the joiner's Chat id.
 
+**I. Reports (`reports/build.py`, tracker sheet "Agent Reports & Rules"):**
+
+| Report | To | When | Says |
+|---|---|---|---|
+| RPT-02 daily | Pratishtha | 09:30, working days | Steps due today, late steps (worst first, with the owner's name), approvals waiting or on hold, joiners starting in the next 7 days |
+| RPT-03 readiness | Pratishtha, Shweta | 17:00 on the last working day before a joining date | Per joiner, GREEN / RED for each `readiness_item` task: laptop sent, email + forms + documents, laptop agreement, training plan |
+| RPT-04 weekly | Shweta | 10:00 on the first working day of the week | Joiners in progress (% done, late count), late steps by person, open background checks and where they stand |
+| RPT-05 monthly | Shweta, Niranjan, Vidit | First working day of the month, about last month | Steps due last month done on time (target 95%), the steps most often late, who started, survey answers (happy / unhappy) |
+
+A `job_runs` row `report|<kind>|<period>` makes it once-only; it goes through the outbox (Chat or
+email, shadow mode). The text is fixed for now; the agent's `summarizer` will write it later.
+RPT-01 (the live tracker) is the dashboard.
+
 **G. HRMS:** ONB-052 (HRMS account), ONB-054 (goals / Balanced Scorecard) and ONB-062 (probation)
 call new HRMS routes `/internal/onboarding/*` with their own key from Secret Manager. Employee
 creation **reuses the HR agent's existing endpoints**; nothing is duplicated.
@@ -233,6 +254,23 @@ Schema changes go through Alembic migrations.
 | Drive | photo folder, background-check report, documents |
 | Admin Directory | job title, manager, team (ONB-027) |
 | **Sheets (to confirm)** | Resource Management, anniversary, birthday and order sheets (ONB-014, 027, 036). Not in the review's list; Drive scope alone may not be enough for cell updates. |
+
+**Dashboard sign-in (`security/dashboard.py`).** Cloud Run sits behind Identity-Aware Proxy
+(`DASHBOARD_AUTH=iap`). IAP signs the user in with Google and adds `X-Goog-IAP-JWT-Assertion`;
+the service checks it again (issuer IAP, audience `IAP_AUDIENCE`), so a request that bypasses IAP
+is refused. "IAP, staff" in the route table means:
+
+| Who | Can |
+|---|---|
+| Not signed in, bad token, or not on the staff list | nothing (401 / 403) |
+| Anyone in `people` (by email) | read every page and API; decide an approval when they hold its approver role, as on the Chat card |
+| HR: `people.roles` has `pratishtha`, `shweta` or `hr_team`, or the email is in `DASHBOARD_ADMINS` | also add and change joiners, people, task status, answers, session times, background-check results |
+
+Every change is audited as `dash:<email>`. `DASHBOARD_ADMINS` lets HR in before `people` is filled.
+`/healthz` is open; `/jobs/*`, `/tasks/*` and `/chat/actions` keep their OIDC checks.
+`ALLOW_UNAUTHENTICATED_DEV` (local only) lets requests without the header in as an HR "dev" user
+(`DEV_USER_EMAIL`). `DASHBOARD_AUTH=oauth` (a sign-in page of our own) is not built and refuses
+everything.
 
 **Sending (`orchestrator/clients/`, used when `USE_STUB_CLIENTS=false`).** No key files: every
 credential comes from the Cloud Run service account.
@@ -290,17 +328,18 @@ onboarding-agent/                     # one repo, two services
 │   │   ├── approvals/                # Chat cards + decisions
 │   │   ├── messaging/                # outbox, policy (quiet hours, cap), dispatcher
 │   │   ├── clients/                  # gmail, calendar, chat, drive, sheets, directory, hrms, agent, cloud_tasks
-│   │   ├── reports/
+│   │   ├── reports/                  # build (RPT-02..05), send once per period, routes
 │   │   └── db/
 │   └── tests/
 └── agent/                            # service 2
     ├── pyproject.toml
     ├── Dockerfile
     ├── src/onboarding_agent/
-    │   ├── main.py                   # /invoke
-    │   ├── agents/                   # drafter, reply, summarizer (ADK)
-    │   ├── schemas/                  # JSON schemas for each output
-    │   └── scope.py                  # scope floor, fixed texts, length caps
+    │   ├── main.py                   # /invoke, caller check, settings
+    │   ├── agents.py                 # drafter, reply, summarizer: instructions and checks
+    │   ├── model.py                  # ADK LlmAgent on Vertex; FakeModel for tests
+    │   ├── schemas.py                # input / output of each agent, length caps
+    │   └── scope.py                  # scope floor, fixed texts
     └── tests/
 ```
 

@@ -37,7 +37,7 @@ class Actor:
     label: str
     email: str = ""
     chat_user: str = ""
-    check_role: bool = True  # False for the API until dashboard sign-in (step 5)
+    check_role: bool = True  # False only for the local dev bypass (no real sign-in)
 
 
 @dataclass

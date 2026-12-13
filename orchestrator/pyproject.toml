@@ -29,6 +29,7 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = ["real_auth: run the real dashboard sign-in check (no signed-in HR override)"]
 
 [tool.ruff]
 line-length = 100
@@ -45,3 +46,4 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
 "src/onboarding_orchestrator/main.py" = ["E501"]  # inline HTML template
 "src/onboarding_orchestrator/preview.py" = ["E501"]  # inline HTML template
 "src/onboarding_orchestrator/ui.py" = ["E501"]  # inline CSS and HTML
+"tests/*" = ["F811"]  # fixtures imported from another test module are redefined as arguments

@@ -22,6 +22,8 @@ from sqlalchemy.orm import Session
 from onboarding_orchestrator.catalog import catalog_version, get_catalog
 from onboarding_orchestrator.engine import WorkCalendar
 from onboarding_orchestrator.joiners.service import Planner
+from onboarding_orchestrator.main import app
+from onboarding_orchestrator.security import Viewer, get_viewer
 
 TEST_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -79,3 +81,18 @@ def db(db_engine) -> Iterator[Session]:
 def planner() -> Planner:
     """The real catalog with no holidays, matching the tracker's example."""
     return Planner(get_catalog(), catalog_version(), WorkCalendar())
+
+
+HR_VIEWER = Viewer("hr@bigsteptech.com", "HR Tester", None, frozenset(), is_hr=True, verified=False)
+
+
+@pytest.fixture(autouse=True)
+def signed_in(request):
+    """Dashboard routes see a signed-in HR user, unless the test is marked real_auth
+    (then security/dashboard.py runs for real)."""
+    if request.node.get_closest_marker("real_auth"):
+        yield
+        return
+    app.dependency_overrides[get_viewer] = lambda: HR_VIEWER
+    yield
+    app.dependency_overrides.pop(get_viewer, None)

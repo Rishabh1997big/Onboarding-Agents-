@@ -39,6 +39,7 @@ messaging:
 # these; the service itself does not read them.
 schedule:
   sweep: "*/15 9-19 * * 1-5"              # POST /jobs/sweep
+  sync_joiners: "5 9-19 * * 1-5"          # POST /jobs/sync-joiners: new rows of the master sheet
   reports:
     daily: "30 9 * * 1-5"                 # RPT-02, 09:30
     readiness: "0 17 * * 1-5"             # RPT-03, 17:00; sent only the working day before a DOJ

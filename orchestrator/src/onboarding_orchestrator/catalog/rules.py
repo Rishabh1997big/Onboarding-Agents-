@@ -53,11 +53,16 @@ class Reports(_Strict):
 
 class Schedule(_Strict):
     sweep: str
+    sync_joiners: str
     reports: Reports
 
     @model_validator(mode="after")
     def _crons(self) -> Self:
-        crons = {"sweep": self.sweep, **{f"reports.{k}": v for k, v in self.reports}}
+        crons = {
+            "sweep": self.sweep,
+            "sync_joiners": self.sync_joiners,
+            **{f"reports.{k}": v for k, v in self.reports},
+        }
         for name, cron in crons.items():
             if len(cron.split()) != _CRON_FIELDS:
                 raise ValueError(f"schedule.{name}: a cron needs 5 fields, got {cron!r}")

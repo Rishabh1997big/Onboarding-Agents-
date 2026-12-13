@@ -99,6 +99,7 @@ def cmd_schedule(path: str) -> None:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     sched = data["schedule"]
     print(f"onboarding-sweep\t/jobs/sweep\t{sched['sweep']}")
+    print(f"onboarding-sync-joiners\t/jobs/sync-joiners\t{sched['sync_joiners']}")
     for kind in REPORTS:
         print(f"onboarding-report-{kind}\t/jobs/reports/{kind}\t{sched['reports'][kind]}")
 

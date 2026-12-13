@@ -19,6 +19,7 @@ from .approvals.api import router as approvals_router
 from .catalog import Task, get_catalog
 from .joiners.api import router as joiners_router
 from .messaging.api import router as tasks_router
+from .messaging.replies import router as events_router
 from .people.api import router as people_router
 from .preview import router as preview_router
 from .reports.api import router as reports_router
@@ -41,6 +42,7 @@ app.include_router(people_router)
 app.include_router(approvals_router)
 app.include_router(tasks_router)
 app.include_router(reports_router)
+app.include_router(events_router)
 
 STAGES = {
     1: "Stage 1 - Offer accepted",

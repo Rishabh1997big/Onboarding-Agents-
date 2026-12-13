@@ -70,7 +70,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 
 | Route | Called by | Auth | Purpose |
 |---|---|---|---|
-| `POST /jobs/sweep` | Cloud Scheduler (every 5 min) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
+| `POST /jobs/sweep` | Cloud Scheduler (every 15 min, 9:00–19:59 on weekdays; `schedule.sweep` in `config/rules.yaml`) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
 | `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day (call every day; the route decides) | OIDC | Build the report (`reports/`) and queue it once per day / week / month; `not_due` on other days |
 | `GET /api/reports/{kind}?on=` | Dashboard | IAP, staff | What the report says (or would say on `on`), without sending |
 | `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (8:00 welcome, 9:30 laptop check, 4:00 PM checklist) |
@@ -95,7 +95,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 | Agent | Input | Output schema | Checked before it leaves the service | Used for |
 |---|---|---|---|---|
 | `drafter` | task, the template's subject and body, tone, facts | `{scope, subject, body}` | every link and email address of the input kept, none added | every `draft` action: the approver decides on the agent's wording (`draft.written_by`, the template's text kept in `draft.template`) |
-| `reply` | joiner message, facts, offered intents | `{scope, intent, reply}` | intent is one offered or none; no links; not `IN_SCOPE` → fixed reply | joiner replies (flow F, not wired yet) |
+| `reply` | joiner message, facts, offered intents | `{scope, intent, reply}` | intent is one offered or none; no links; not `IN_SCOPE` → fixed reply | joiner replies (flow F, `messaging/replies.py`) |
 | `summarizer` | report kind, subject, body | `{scope, headline, body}` | every number it writes is in the report | a short summary on top of each report |
 
 - **Scope floor, the same as the other agents:** `scope ∈ IN_SCOPE | OUT_OF_SCOPE | PROMPT_INJECTION`.
@@ -117,7 +117,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 creates the task instances and due dates and writes an audit event. Nothing is sent yet.
 
 **B. Sweep (Cloud Scheduler → `/jobs/sweep`, `messaging/reminders.py`):** for each active joiner and
-each open, applicable task, work out what is due *now* from `rules.escalation` (RULE-02: owner on the
+each open, applicable task, work out what is due *now* from `escalation` in `config/rules.yaml` (RULE-02: owner on the
 due date, + Pratishtha at 1 working day late, Pratishtha + Shweta at 2+) and the task's `follow_up`
 list in `config/tasks.yaml` (days after sent, days before joining, on the due date, every N days,
 before a booked session, on an answer). Each message is written to the outbox with a **unique key**
@@ -125,7 +125,7 @@ before a booked session, on an answer). Each message is written to the outbox wi
 A duplicate key is ignored. For each new row a Cloud Task is enqueued for its `send_after` time,
 named after the row and time, so a second enqueue is rejected too.
 
-- Day-based reminders are queued from `REMINDER_TIME` (10:00 IST); a missed day is not caught up.
+- Day-based reminders are queued from `reminder_time` (10:00 IST, `config/rules.yaml`); a missed day is not caught up.
 - Recipients: the joiner by email (personal, work email from the joining date); per-joiner people
   from `joiners.*_id`; fixed staff from `people.roles`, falling back to `EMAIL_<ROLE>`. Staff with a
   `chat_user_id` get Chat, others email. A role nobody fills is listed as `unresolved` and audited.
@@ -143,7 +143,7 @@ time has passed (a lost Cloud Task). Each run:
    ONB-017 asks yes / no, ONB-038 is a draft for Pratishtha to approve first.
 
 Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only while
-`FIXED_TIME_EXEMPT=true` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
+`fixed_time_exempt: true` in `config/rules.yaml` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
 
 **D. Dispatch (`/tasks/dispatch/{id}`):**
 1. Return straight away if the row is already finished (safe to run twice). A row left in `sending`
@@ -157,7 +157,7 @@ Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only wh
 5. Sending is on but the joiner isn't in the pilot (`pilot` flag or the allowlist): `skipped`.
 6. Mark the row `sending` and commit, then send, write the message log, mark it `sent`.
 7. A definite provider error: back to pending and answer 503, so Cloud Tasks retries with backoff;
-   after `DISPATCH_MAX_ATTEMPTS` the row is `failed` and HR is alerted. An unclear error (timeout)
+   after `dispatch_max_attempts` (`config/rules.yaml`) the row is `failed` and HR is alerted. An unclear error (timeout)
    is `failed` at once, because we can't tell whether it was sent.
 
 The sweep also picks up any row still pending 10 minutes after its send time (a lost Cloud Task)
@@ -170,9 +170,17 @@ and gives it a new Cloud Task, as a safety net.
 3. The 1:1 router forwards the click to `/chat/actions` (fail-closed: unknown app or action name is dropped).
 4. On approve, the next step (for example, sending to the joiner for signature) goes into the outbox.
 
-**F. Joiner replies (Workspace Events → Pub/Sub → `/events`):** the orchestrator calls `reply`. If
-`IN_SCOPE` with a known intent, the matching action runs (for example "laptop arrived = yes" closes
-ONB-017). Otherwise the joiner gets the fixed text and HR is told if needed.
+**F. Joiner replies (Workspace Events → Pub/Sub → `/events`, `messaging/replies.py`):** only a new
+Chat message from a person whose Chat id is a joiner's is read; each message is handled once
+(`job_runs` key `evt|<message name>`). The orchestrator calls `reply` with the message, a few facts
+and the intents it may name: one per answer of each open task whose `question` goes to the joiner
+(`onb_017.yes` = "Check the laptop has arrived: yes"). If `IN_SCOPE` with an offered intent, the
+task's answer is recorded as if the joiner had pressed the button (for example "laptop arrived =
+yes" closes ONB-017) and the joiner gets the agent's reply. Otherwise (no intent, off-topic,
+injection, agent unavailable) the joiner gets the agent's fixed text or our own fallback, and
+Pratishtha gets the message to follow up. Replies go through the outbox like any message to a
+joiner (shadow mode, quiet hours, cap, pilot list). Not ours or not a message: 204; an error: 500,
+so Pub/Sub retries.
 
 **H. Agent actions (`config/tasks.yaml` `actions`, `messaging/actions.py`, run by the sweep):** each
 task the agent does has a list of actions. Kinds: `message`, `question` (answer buttons in Chat),
@@ -180,7 +188,7 @@ task the agent does has a list of actions. Kinds: `message`, `question` (answer 
 `calendar` (asks the owner for a time, or uses `default_time`, then books the invite),
 `chat_post` (an approved draft into a space), `chat_spaces` (adds the joiner to company spaces;
 `only: vts / wfo`), `chat_space` (creates one), `sheet_row`, `directory`, `drive_save`.
-1. Timing: the task's due date minus `lead_days`, at `REMINDER_TIME` (or the task's `time`);
+1. Timing: the task's due date minus `lead_days`, at `reminder_time` (or the task's `time`);
    undated tasks use `doj_offset`. An action waits while a `depends_on` task is open.
 2. Texts are in `config/messages.yaml` (templates and HR's links). A placeholder with no value
    (`{link_handbook}` empty, no buddy assigned, no birth date) makes the action **wait and say
@@ -298,6 +306,17 @@ Chat cards with buttons come with approvals.
 Tasks queue and the Pub/Sub push subscription, reading non-secret settings from a git-ignored
 `deploy.env`. Secrets (Cloud SQL password, HRMS internal key) live **only in Secret Manager**. The
 local `.env` is for development against stubs.
+
+In order: enable the APIs; check the DB password secret exists; build both images with Cloud
+Build (`deploy/cloudbuild.yaml`, tagged with the git commit); create the Cloud Tasks queue; run
+`alembic upgrade head` as the Cloud Run job `onboarding-migrate`; deploy the agent (private, only
+the runtime SA may invoke it) and the orchestrator (Cloud SQL over its socket, `DB_PASSWORD` from
+Secret Manager, only the invoker SA may call it); the Pub/Sub push subscription to `/events`; and
+the five Scheduler jobs from `schedule` in `config/rules.yaml`. Every step creates what is
+missing and updates what exists, so it is safe to run again. `DRY_RUN=1 ./deploy.sh` prints every
+change and makes none. Cloud Run URLs are worked out before the first deploy
+(`https://<service>-<project number>.<region>.run.app`). Not in `deploy.sh`: project-level IAM
+roles and domain-wide delegation (OA-4), IAP for the dashboard (OA-3).
 
 **Tests:** every Google client, the HRMS client, Cloud Tasks and the agent's `/invoke` are stubbed. The
 engine is tested against the tracker PDF's own dates for the example joiner (DOJ 04-Jan-2027).

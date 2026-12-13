@@ -12,12 +12,12 @@ Cloud Tasks calls ``POST /tasks/dispatch/{id}`` at the row's send time. Order:
                                     next allowed time. A per-joiner lock makes the
                                     count safe when two rows go at once. Rows marked
                                     ``exempt`` (fixed-time day-one steps) skip this
-                                    only while FIXED_TIME_EXEMPT is on.
+                                    only while fixed_time_exempt is on.
 7. ONBOARDING_SEND_ENABLED off?  -> ``shadowed``: logged, not sent.
 8. Joiner not in the pilot?      -> ``skipped``.
 9. Mark ``sending`` and COMMIT, then send, then mark ``sent``.
    SendError (the provider said no) -> back to pending; the route answers 503 so
-   Cloud Tasks retries, until DISPATCH_MAX_ATTEMPTS -> ``failed``. A permanent
+   Cloud Tasks retries, until dispatch_max_attempts -> ``failed``. A permanent
    SendError (bad address, Chat app not added) -> ``failed`` at once. Any other
    error means we can't tell whether it went -> ``failed`` straight away.
 

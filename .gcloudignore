@@ -1,0 +1,8 @@
+# What `gcloud builds submit` uploads (deploy.sh). Secrets and local state stay here.
+#!include:.gitignore
+.git/
+.gitignore
+.mcp.json
+.claude/
+docs/
+**/tests/

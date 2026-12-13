@@ -70,7 +70,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 
 | Route | Called by | Auth | Purpose |
 |---|---|---|---|
-| `POST /jobs/sweep` | Cloud Scheduler (every 5 min) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
+| `POST /jobs/sweep` | Cloud Scheduler (every 15 min, 9:00–19:59 on weekdays; `schedule.sweep` in `config/rules.yaml`) | OIDC | Evaluate open tasks: escalation ladder and `follow_up` rules; write outbox rows; enqueue Cloud Tasks |
 | `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day (call every day; the route decides) | OIDC | Build the report (`reports/`) and queue it once per day / week / month; `not_due` on other days |
 | `GET /api/reports/{kind}?on=` | Dashboard | IAP, staff | What the report says (or would say on `on`), without sending |
 | `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (8:00 welcome, 9:30 laptop check, 4:00 PM checklist) |

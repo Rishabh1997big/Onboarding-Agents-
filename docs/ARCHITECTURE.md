@@ -299,6 +299,17 @@ Tasks queue and the Pub/Sub push subscription, reading non-secret settings from 
 `deploy.env`. Secrets (Cloud SQL password, HRMS internal key) live **only in Secret Manager**. The
 local `.env` is for development against stubs.
 
+In order: enable the APIs; check the DB password secret exists; build both images with Cloud
+Build (`deploy/cloudbuild.yaml`, tagged with the git commit); create the Cloud Tasks queue; run
+`alembic upgrade head` as the Cloud Run job `onboarding-migrate`; deploy the agent (private, only
+the runtime SA may invoke it) and the orchestrator (Cloud SQL over its socket, `DB_PASSWORD` from
+Secret Manager, only the invoker SA may call it); the Pub/Sub push subscription to `/events`; and
+the five Scheduler jobs from `schedule` in `config/rules.yaml`. Every step creates what is
+missing and updates what exists, so it is safe to run again. `DRY_RUN=1 ./deploy.sh` prints every
+change and makes none. Cloud Run URLs are worked out before the first deploy
+(`https://<service>-<project number>.<region>.run.app`). Not in `deploy.sh`: project-level IAM
+roles and domain-wide delegation (OA-4), IAP for the dashboard (OA-3).
+
 **Tests:** every Google client, the HRMS client, Cloud Tasks and the agent's `/invoke` are stubbed. The
 engine is tested against the tracker PDF's own dates for the example joiner (DOJ 04-Jan-2027).
 

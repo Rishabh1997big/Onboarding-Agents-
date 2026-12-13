@@ -1,0 +1,17 @@
+# Builds both images from the repo root (deploy.sh passes the tags).
+steps:
+  - id: orchestrator
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "orchestrator/Dockerfile", "-t", "${_ORCHESTRATOR_IMAGE}", "."]
+  - id: agent
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["-"]
+    args: ["build", "-f", "agent/Dockerfile", "-t", "${_AGENT_IMAGE}", "."]
+images:
+  - "${_ORCHESTRATOR_IMAGE}"
+  - "${_AGENT_IMAGE}"
+substitutions:
+  _ORCHESTRATOR_IMAGE: ""
+  _AGENT_IMAGE: ""
+options:
+  logging: CLOUD_LOGGING_ONLY

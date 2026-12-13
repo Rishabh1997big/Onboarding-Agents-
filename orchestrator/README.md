@@ -21,6 +21,21 @@ Then open:
 
 `DATABASE_URL` selects the database. The default is the local docker-compose one.
 
+## Run both services in Docker
+
+`orchestrator/Dockerfile` and `agent/Dockerfile` build from the repo root (the orchestrator reads `config/`).
+From the repo root:
+
+```bash
+docker compose --profile app up -d --build
+curl http://127.0.0.1:8090/healthz   # orchestrator
+curl http://127.0.0.1:8091/healthz   # agent
+docker compose --profile app exec orchestrator alembic upgrade head
+docker compose --profile app down    # stops the database too
+```
+
+Both run against stubs: no Google calls, no Gemini, nothing sent.
+
 ## Tests
 
 ```bash

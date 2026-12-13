@@ -79,7 +79,8 @@ def parse_env(path: Path) -> dict[str, str]:
                 raise SystemExit(f"{path}:{n}: unclosed quote")
             value = value[1:end]
         else:
-            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+            # `KEY=   # comment` is an empty value, not the comment.
+            value = re.split(r"(?:^|\s+)#", value, maxsplit=1)[0].strip()
         out[key] = value
     return out
 

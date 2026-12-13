@@ -95,7 +95,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 | Agent | Input | Output schema | Checked before it leaves the service | Used for |
 |---|---|---|---|---|
 | `drafter` | task, the template's subject and body, tone, facts | `{scope, subject, body}` | every link and email address of the input kept, none added | every `draft` action: the approver decides on the agent's wording (`draft.written_by`, the template's text kept in `draft.template`) |
-| `reply` | joiner message, facts, offered intents | `{scope, intent, reply}` | intent is one offered or none; no links; not `IN_SCOPE` → fixed reply | joiner replies (flow F, not wired yet) |
+| `reply` | joiner message, facts, offered intents | `{scope, intent, reply}` | intent is one offered or none; no links; not `IN_SCOPE` → fixed reply | joiner replies (flow F, `messaging/replies.py`) |
 | `summarizer` | report kind, subject, body | `{scope, headline, body}` | every number it writes is in the report | a short summary on top of each report |
 
 - **Scope floor, the same as the other agents:** `scope ∈ IN_SCOPE | OUT_OF_SCOPE | PROMPT_INJECTION`.
@@ -170,9 +170,17 @@ and gives it a new Cloud Task, as a safety net.
 3. The 1:1 router forwards the click to `/chat/actions` (fail-closed: unknown app or action name is dropped).
 4. On approve, the next step (for example, sending to the joiner for signature) goes into the outbox.
 
-**F. Joiner replies (Workspace Events → Pub/Sub → `/events`):** the orchestrator calls `reply`. If
-`IN_SCOPE` with a known intent, the matching action runs (for example "laptop arrived = yes" closes
-ONB-017). Otherwise the joiner gets the fixed text and HR is told if needed.
+**F. Joiner replies (Workspace Events → Pub/Sub → `/events`, `messaging/replies.py`):** only a new
+Chat message from a person whose Chat id is a joiner's is read; each message is handled once
+(`job_runs` key `evt|<message name>`). The orchestrator calls `reply` with the message, a few facts
+and the intents it may name: one per answer of each open task whose `question` goes to the joiner
+(`onb_017.yes` = "Check the laptop has arrived: yes"). If `IN_SCOPE` with an offered intent, the
+task's answer is recorded as if the joiner had pressed the button (for example "laptop arrived =
+yes" closes ONB-017) and the joiner gets the agent's reply. Otherwise (no intent, off-topic,
+injection, agent unavailable) the joiner gets the agent's fixed text or our own fallback, and
+Pratishtha gets the message to follow up. Replies go through the outbox like any message to a
+joiner (shadow mode, quiet hours, cap, pilot list). Not ours or not a message: 204; an error: 500,
+so Pub/Sub retries.
 
 **H. Agent actions (`config/tasks.yaml` `actions`, `messaging/actions.py`, run by the sweep):** each
 task the agent does has a list of actions. Kinds: `message`, `question` (answer buttons in Chat),

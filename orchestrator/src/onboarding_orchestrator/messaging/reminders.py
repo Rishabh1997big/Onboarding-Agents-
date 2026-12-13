@@ -3,7 +3,7 @@
 Cloud Scheduler calls ``POST /jobs/sweep`` every few minutes. For every
 active joiner and every open, applicable task it works out what is due *now*:
 
-- the standard escalation (RULE-02, ``rules.escalation`` in tasks.yaml):
+- the standard escalation (RULE-02, ``escalation`` in config/rules.yaml):
   the owner on the due date, owner + Pratishtha at 1 working day late,
   Pratishtha + Shweta at 2 or more. Each step goes once per due date.
 - the task's own ``follow_up`` entries (days after sent, days before joining,
@@ -15,7 +15,7 @@ message is queued once. The dispatcher then applies quiet hours, the daily cap,
 shadow mode and the pilot list.
 
 Rules:
-- Day-based reminders are queued on their day from REMINDER_TIME (10:00 IST),
+- Day-based reminders are queued on their day from reminder_time (10:00 IST, rules.yaml),
   so nobody gets one at 1 AM; a day the sweep never ran is not caught up.
 - "Days after sent" and "every N days" count from the agent's first message: the
   due date, or lead_days before it when the task's first action starts early. If

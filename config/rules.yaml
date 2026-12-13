@@ -1,0 +1,46 @@
+# =====================================================================
+# Onboarding rules: escalation, messaging limits and job schedule
+#
+# Checked at start-up (orchestrator/src/onboarding_orchestrator/catalog/rules.py):
+# a typo stops the service instead of changing who gets reminded.
+# Times are local (Asia/Kolkata). Roles are the ones in tasks.yaml.
+# =====================================================================
+
+version: 1
+
+# RULE-02, for every dated task that is not done. "owner" = the task's owner.
+# Days late are working days. Each task's follow_up (tasks.yaml) adds to this,
+# never replaces it.
+escalation:
+  on_due: [owner]
+  one_day_late: [owner, pratishtha]
+  two_days_late: [pratishtha, shweta]
+
+# RULE-03: background check concern, identity mismatch, laptop very late on day one.
+serious_problem_to: [shweta, niranjan]
+
+# RULE-04: "In the last three days before joining, everything moves twice as fast."
+last_days_before_joining:
+  enabled: false
+  days_before_doj: 3
+  note: "Off until HR says what 'twice as fast' means (Open Questions #9)."
+
+# RULE-01: messages to a new joiner.
+messaging:
+  joiner_max_per_day: 3
+  quiet_hours: {start: "20:00", end: "09:00"}   # nothing to the joiner in between
+  # Fixed-time day-one steps (8:00 welcome ...) skip quiet hours and the cap.
+  # Off: the 8:00 welcome waits until 9:00 (Open Questions #2 and #3).
+  fixed_time_exempt: false
+  reminder_time: "10:00"        # day-based reminders are queued from this time
+  dispatch_max_attempts: 5      # then the outbox row is failed
+
+# Cloud Scheduler jobs (cron, Asia/Kolkata). deploy.sh creates the jobs from
+# these; the service itself does not read them.
+schedule:
+  sweep: "*/15 9-19 * * 1-5"              # POST /jobs/sweep
+  reports:
+    daily: "30 9 * * 1-5"                 # RPT-02, 09:30
+    readiness: "0 17 * * 1-5"             # RPT-03, 17:00; sent only the working day before a DOJ
+    weekly: "0 10 * * 1"                  # RPT-04, Monday 10:00
+    monthly: "0 10 1-7 * 1-5"             # RPT-05; sent only on the first working day

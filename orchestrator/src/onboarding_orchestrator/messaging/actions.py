@@ -5,7 +5,7 @@ For every open, applicable task with actions, each action is evaluated:
 - done        the task is completed
 - ran         already run (a job_runs row per joiner, task, action and phase)
 - scheduled   its time has not come: the due date (minus lead_days) at the task's time
-              or REMINDER_TIME; an undated task waits for doj_offset or runs at once
+              or reminder_time (rules.yaml); an undated task waits for doj_offset or runs at once
 - waiting     a task it depends on is open, an earlier draft is not approved, or a
               value it needs is unknown (a person, a link, a space id ...): `reasons`
 - due         ready: the sweep (or Cloud Tasks, for timed steps) runs it now
@@ -264,7 +264,7 @@ def _plan(env: Env, j: Joiner, inst, task: Task, i: int, a: Action, phase: str):
             reasons.append(f"missing {need}")
     plan = Plan()
     kind = a.kind
-    exempt = task.timing.time is not None  # a fixed-time day-one step (FIXED_TIME_EXEMPT)
+    exempt = task.timing.time is not None  # a fixed-time day-one step (fixed_time_exempt)
 
     def text(key: str | None = None):
         r = render(env.messages.template(key or _template_key(env, task, a)), ctx)

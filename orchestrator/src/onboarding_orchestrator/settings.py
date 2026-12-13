@@ -6,10 +6,25 @@ call without a valid OIDC token is rejected.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import time
 from functools import lru_cache
+
+from .catalog.rules import get_rules
+
+log = logging.getLogger(__name__)
+
+# RULE-01 values that used to come from the environment; config/rules.yaml sets them now.
+_MOVED_TO_RULES = (
+    "JOINER_MAX_MESSAGES_PER_DAY",
+    "QUIET_HOURS_START",
+    "QUIET_HOURS_END",
+    "DISPATCH_MAX_ATTEMPTS",
+    "FIXED_TIME_EXEMPT",
+    "REMINDER_TIME",
+)
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -21,10 +36,6 @@ def _bool(name: str, default: bool = False) -> bool:
 
 def _list(name: str) -> tuple[str, ...]:
     return tuple(x.strip() for x in os.environ.get(name, "").split(",") if x.strip())
-
-
-def _time(name: str, default: str) -> time:
-    return time.fromisoformat(os.environ.get(name, "").strip() or default)
 
 
 def _prefixed(prefix: str) -> tuple[tuple[str, str], ...]:
@@ -43,7 +54,8 @@ class Settings:
     send_enabled: bool = False  # ONBOARDING_SEND_ENABLED: off = shadow mode
     pilot_allowlist: tuple[str, ...] = ()  # lower-case emails; "*" = everyone
 
-    # Messaging rules (RULE-01) and retries
+    # Messaging rules (RULE-01) and retries: from config/rules.yaml `messaging`.
+    # The defaults here are for tests that build Settings directly.
     joiner_max_per_day: int = 3
     quiet_start: time = time(20, 0)
     quiet_end: time = time(9, 0)
@@ -110,16 +122,23 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        moved = [n for n in _MOVED_TO_RULES if os.environ.get(n, "").strip()]
+        if moved:
+            log.warning(
+                "ignored %s: these rules are now set in config/rules.yaml (messaging)",
+                ", ".join(moved),
+            )
+        m = get_rules().messaging
         return cls(
             enabled=_bool("ONBOARDING_ENABLED"),
             send_enabled=_bool("ONBOARDING_SEND_ENABLED"),
             pilot_allowlist=tuple(e.lower() for e in _list("ONBOARDING_PILOT_ALLOWLIST")),
-            joiner_max_per_day=int(os.environ.get("JOINER_MAX_MESSAGES_PER_DAY") or 3),
-            quiet_start=_time("QUIET_HOURS_START", "20:00"),
-            quiet_end=_time("QUIET_HOURS_END", "09:00"),
-            max_attempts=int(os.environ.get("DISPATCH_MAX_ATTEMPTS") or 5),
-            fixed_time_exempt=_bool("FIXED_TIME_EXEMPT"),
-            reminder_time=_time("REMINDER_TIME", "10:00"),
+            joiner_max_per_day=m.joiner_max_per_day,
+            quiet_start=m.quiet_hours.start,
+            quiet_end=m.quiet_hours.end,
+            max_attempts=m.dispatch_max_attempts,
+            fixed_time_exempt=m.fixed_time_exempt,
+            reminder_time=m.reminder_time,
             staff_emails=_prefixed("EMAIL_"),
             oidc_audiences=_list("ORCHESTRATOR_OIDC_AUDIENCE"),
             allowed_callers=_list("INVOKER_SERVICE_ACCOUNT"),

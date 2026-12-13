@@ -20,8 +20,8 @@
 #                 time: fixed local time of day, when the PDF gives one
 #   to / cc       people (roles) or systems the agent's action reaches
 #   reminders     the tracker's Reminder / Escalation text, for people to read
-#   follow_up     what the agent actually runs, on top of rules.escalation (which
-#                 applies to every dated task). One trigger per entry:
+#   follow_up     what the agent actually runs, on top of the escalation in
+#                 config/rules.yaml (which applies to every dated task). One trigger per entry:
 #                   days_after_sent: [1, 2]     days after the agent's first message
 #                   days_before_doj: [5, 3]     days before the joining date
 #                   on_due: true                on the due date if not done
@@ -42,21 +42,8 @@
 
 version: 1
 
-# Rules that apply to every task (RULE-02, RULE-03, RULE-04).
-rules:
-  # RULE-02, for every dated task that is not done. "owner" = the task's owner.
-  # Days late are working days. Each task's follow_up adds to this, never replaces it.
-  escalation:
-    on_due: [owner]
-    one_day_late: [owner, pratishtha]
-    two_days_late: [pratishtha, shweta]
-  # RULE-03: background check concern, identity mismatch, laptop very late on day one.
-  serious_problem_to: [shweta, niranjan]
-  # RULE-04: "In the last three days before joining, everything moves twice as fast."
-  last_days_before_joining:
-    enabled: false
-    days_before_doj: 3
-    note: "Off until HR says what 'twice as fast' means (Open Questions #9)."
+# The rules every task follows (escalation RULE-02, serious problems RULE-03,
+# RULE-04) are in config/rules.yaml.
 tasks:
 
 # ---------------------------------------------------------------- Stage 1

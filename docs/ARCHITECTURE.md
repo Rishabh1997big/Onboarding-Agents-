@@ -117,7 +117,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 creates the task instances and due dates and writes an audit event. Nothing is sent yet.
 
 **B. Sweep (Cloud Scheduler → `/jobs/sweep`, `messaging/reminders.py`):** for each active joiner and
-each open, applicable task, work out what is due *now* from `rules.escalation` (RULE-02: owner on the
+each open, applicable task, work out what is due *now* from `escalation` in `config/rules.yaml` (RULE-02: owner on the
 due date, + Pratishtha at 1 working day late, Pratishtha + Shweta at 2+) and the task's `follow_up`
 list in `config/tasks.yaml` (days after sent, days before joining, on the due date, every N days,
 before a booked session, on an answer). Each message is written to the outbox with a **unique key**
@@ -125,7 +125,7 @@ before a booked session, on an answer). Each message is written to the outbox wi
 A duplicate key is ignored. For each new row a Cloud Task is enqueued for its `send_after` time,
 named after the row and time, so a second enqueue is rejected too.
 
-- Day-based reminders are queued from `REMINDER_TIME` (10:00 IST); a missed day is not caught up.
+- Day-based reminders are queued from `reminder_time` (10:00 IST, `config/rules.yaml`); a missed day is not caught up.
 - Recipients: the joiner by email (personal, work email from the joining date); per-joiner people
   from `joiners.*_id`; fixed staff from `people.roles`, falling back to `EMAIL_<ROLE>`. Staff with a
   `chat_user_id` get Chat, others email. A role nobody fills is listed as `unresolved` and audited.
@@ -143,7 +143,7 @@ time has passed (a lost Cloud Task). Each run:
    ONB-017 asks yes / no, ONB-038 is a draft for Pratishtha to approve first.
 
 Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only while
-`FIXED_TIME_EXEMPT=true` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
+`fixed_time_exempt: true` in `config/rules.yaml` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
 
 **D. Dispatch (`/tasks/dispatch/{id}`):**
 1. Return straight away if the row is already finished (safe to run twice). A row left in `sending`
@@ -157,7 +157,7 @@ Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only wh
 5. Sending is on but the joiner isn't in the pilot (`pilot` flag or the allowlist): `skipped`.
 6. Mark the row `sending` and commit, then send, write the message log, mark it `sent`.
 7. A definite provider error: back to pending and answer 503, so Cloud Tasks retries with backoff;
-   after `DISPATCH_MAX_ATTEMPTS` the row is `failed` and HR is alerted. An unclear error (timeout)
+   after `dispatch_max_attempts` (`config/rules.yaml`) the row is `failed` and HR is alerted. An unclear error (timeout)
    is `failed` at once, because we can't tell whether it was sent.
 
 The sweep also picks up any row still pending 10 minutes after its send time (a lost Cloud Task)
@@ -180,7 +180,7 @@ task the agent does has a list of actions. Kinds: `message`, `question` (answer 
 `calendar` (asks the owner for a time, or uses `default_time`, then books the invite),
 `chat_post` (an approved draft into a space), `chat_spaces` (adds the joiner to company spaces;
 `only: vts / wfo`), `chat_space` (creates one), `sheet_row`, `directory`, `drive_save`.
-1. Timing: the task's due date minus `lead_days`, at `REMINDER_TIME` (or the task's `time`);
+1. Timing: the task's due date minus `lead_days`, at `reminder_time` (or the task's `time`);
    undated tasks use `doj_offset`. An action waits while a `depends_on` task is open.
 2. Texts are in `config/messages.yaml` (templates and HR's links). A placeholder with no value
    (`{link_handbook}` empty, no buddy assigned, no birth date) makes the action **wait and say

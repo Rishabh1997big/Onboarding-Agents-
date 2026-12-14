@@ -80,6 +80,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 | `/api/approvals` | Dashboard | IAP, staff | Pending approvals (incl. on hold); `POST /{id}/decision` approve / hold / reject |
 | `POST /chat/peer` (TBC) | Router, through `PEER_MESSAGE_URLS` | router auth (TBC) | @mentions of the onboarding assistant |
 | `POST /events` | Pub/Sub push (Workspace Events) | OIDC | Joiner replies in Chat → reply agent → answer or route |
+| `POST /chat/peer` | 1:1 Chat router (`PEER_MESSAGE_URLS`: @mentions, hand-overs from other agents) | OIDC, only `CHAT_ROUTER_SERVICE_ACCOUNT` | Raw Chat event (add-on or Chat app shape), answered like `/events` (once only, reply through the outbox); always `200 {}`. **Assumed contract** until the existing-agents team confirms it (`messaging/peer.py`) |
 | `GET /` dashboard, `/preview`, `/api/tasks` | HR (secondary view) | IAP, staff | Every joiner, every step, late items |
 | `GET /api/me` | Dashboard | IAP, staff | Who is signed in and whether they are HR (to hide HR-only buttons) |
 | `GET /healthz` | Cloud Run | none | Liveness |
@@ -220,6 +221,13 @@ RPT-01 (the live tracker) is the dashboard.
 **G. HRMS:** ONB-052 (HRMS account), ONB-054 (goals / Balanced Scorecard) and ONB-062 (probation)
 call new HRMS routes `/internal/onboarding/*` with their own key from Secret Manager. Employee
 creation **reuses the HR agent's existing endpoints**; nothing is duplicated.
+Built as an `hrms` action (`op`: `create_employee`, `open_goals`, `open_probation_review`) that
+queues an outbox row on the `hrms` channel, so shadow mode, retries and the audit apply as to any
+write. Until `HRMS_BASE_URL` is set the action waits ("missing HRMS_BASE_URL") and the owner gets
+the usual reminders. ONB-052 is done once the account is queued; ONB-054 and 062 stay open until
+HR marks them. The routes, body and key header in `clients/hrms.py` are an **assumed contract**,
+to be replaced by the existing-agents team's answer (OA-12); a 409 counts as done and a call that
+may have gone through is never resent.
 
 ---
 
@@ -280,7 +288,7 @@ is refused. "IAP, staff" in the route table means:
 | HR: `people.roles` has `pratishtha`, `shweta` or `hr_team`, or the email is in `DASHBOARD_ADMINS` | also add and change joiners, people, task status, answers, session times, background-check results |
 
 Every change is audited as `dash:<email>`. `DASHBOARD_ADMINS` lets HR in before `people` is filled.
-`/healthz` is open; `/jobs/*`, `/tasks/*` and `/chat/actions` keep their OIDC checks.
+`/healthz` is open; `/jobs/*`, `/tasks/*`, `/chat/actions` and `/chat/peer` keep their OIDC checks.
 `ALLOW_UNAUTHENTICATED_DEV` (local only) lets requests without the header in as an HR "dev" user
 (`DEV_USER_EMAIL`). `DASHBOARD_AUTH=oauth` (a sign-in page of our own) is not built and refuses
 everything.

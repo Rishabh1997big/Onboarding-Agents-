@@ -20,6 +20,7 @@ from .catalog import Task, get_catalog
 from .joiners.api import router as joiners_router
 from .joiners.sheet_sync import router as sheet_sync_router
 from .messaging.api import router as tasks_router
+from .messaging.peer import router as peer_router
 from .messaging.replies import router as events_router
 from .people.api import router as people_router
 from .preview import router as preview_router
@@ -44,6 +45,7 @@ app.include_router(approvals_router)
 app.include_router(tasks_router)
 app.include_router(reports_router)
 app.include_router(events_router)
+app.include_router(peer_router)
 app.include_router(sheet_sync_router)
 
 STAGES = {

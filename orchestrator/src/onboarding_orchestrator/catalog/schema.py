@@ -128,6 +128,15 @@ class ActionKind(StrEnum):
     SHEET_ROW = "sheet_row"  # add the joiner's row to a Google Sheet
     DIRECTORY = "directory"  # update title, department and manager in the Admin console
     DRIVE_SAVE = "drive_save"  # save a file in a Drive folder under a standard name
+    HRMS = "hrms"  # a write to the HRMS internal API (`op` says which)
+
+
+class HrmsOp(StrEnum):
+    """What an `hrms` action asks the HRMS to do (clients/hrms.py)."""
+
+    CREATE_EMPLOYEE = "create_employee"  # ONB-052: the joiner's HRMS account
+    OPEN_GOALS = "open_goals"  # ONB-054: a goal sheet (KRA, KPI, Balanced Scorecard)
+    OPEN_PROBATION_REVIEW = "open_probation_review"  # ONB-062: the probation review
 
 
 class DoneWhen(StrEnum):
@@ -302,6 +311,7 @@ class Action(_Strict):
     from_draft: str | None = None  # chat_post: the task whose approved draft is posted
     spaces: tuple[SpaceRef, ...] = ()  # chat_spaces
     source: str | None = None  # drive_save: the task whose data holds the file
+    op: HrmsOp | None = None  # hrms
     attendees: tuple[str, ...] = ()  # calendar; default: the task's `to`
     duration_minutes: int = Field(default=60, ge=5)
     default_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -332,6 +342,8 @@ class Action(_Strict):
             raise ValueError("spaces is required for, and only for, chat_spaces")
         if (k == ActionKind.DRIVE_SAVE) != (self.source is not None):
             raise ValueError("source is required for, and only for, drive_save")
+        if (k == ActionKind.HRMS) != (self.op is not None):
+            raise ValueError("op is required for, and only for, hrms")
         if (self.sign or self.on_approve_set or self.on_reject_set) and k != ActionKind.DRAFT:
             raise ValueError("sign / on_approve_set / on_reject_set only go with draft")
         for flags in (self.on_approve_set, self.on_reject_set):

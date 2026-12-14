@@ -226,6 +226,7 @@ class Channel(StrEnum):
     SHEET = "sheet"  # add a row to a Google Sheet
     DIRECTORY = "directory"  # update a user in the Admin console
     DRIVE = "drive"  # save a file in a Drive folder
+    HRMS = "hrms"  # a write to the HRMS internal API (clients/hrms.py)
 
 
 class Audience(StrEnum):

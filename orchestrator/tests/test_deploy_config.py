@@ -42,6 +42,11 @@ def test_bad_line_is_refused(tmp_path: Path) -> None:
 def test_examples_have_no_comment_values(name: str) -> None:
     env = deploy_config.parse_env(ROOT / name)
     assert not [k for k, v in env.items() if v.startswith("#")]
-    for key in ("GCP_PROJECT", "RUNTIME_SERVICE_ACCOUNT", "INVOKER_SERVICE_ACCOUNT", "CLOUDSQL_INSTANCE"):
+    for key in (
+        "GCP_PROJECT",
+        "RUNTIME_SERVICE_ACCOUNT",
+        "INVOKER_SERVICE_ACCOUNT",
+        "CLOUDSQL_INSTANCE",
+    ):
         assert env[key] == "", key
     assert env["ONBOARDING_SEND_ENABLED"] == "false"

@@ -108,6 +108,11 @@ class Settings:
     sheets: tuple[tuple[str, str], ...] = ()  # SHEET_<KEY>_ID=<spreadsheet id>
     background_check_folder: str = ""  # DRIVE_BACKGROUND_CHECK_FOLDER_ID
 
+    # HRMS internal API (clients/hrms.py); unset = hrms actions wait and say so
+    hrms_base_url: str = ""  # HRMS_BASE_URL
+    hrms_key: str = ""  # HRMS_ONBOARDING_KEY, from Secret Manager (HRMS_KEY_SECRET)
+    hrms_key_header: str = "X-Internal-Key"  # HRMS_KEY_HEADER: to confirm (OA-12)
+
     def space(self, key: str) -> str | None:
         return dict(self.chat_spaces).get(key)
 
@@ -168,6 +173,9 @@ class Settings:
                 (k.removesuffix("_id"), v) for k, v in _prefixed("SHEET_") if k.endswith("_id")
             ),
             background_check_folder=os.environ.get("DRIVE_BACKGROUND_CHECK_FOLDER_ID", "").strip(),
+            hrms_base_url=os.environ.get("HRMS_BASE_URL", "").strip().rstrip("/"),
+            hrms_key=os.environ.get("HRMS_ONBOARDING_KEY", "").strip(),
+            hrms_key_header=os.environ.get("HRMS_KEY_HEADER", "").strip() or "X-Internal-Key",
         )
 
 

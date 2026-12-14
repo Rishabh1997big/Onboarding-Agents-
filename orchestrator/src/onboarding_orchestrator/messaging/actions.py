@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
 
 from ..approvals import cards
-from ..catalog.schema import PERSON_ROLES, Action, ActionKind, AppliesTo, DoneWhen, Task
+from ..catalog.schema import PERSON_ROLES, Action, ActionKind, AppliesTo, DoneWhen, HrmsOp, Task
 from ..clients import TaskQueue, ask, get_agent
 from ..db import (
     Approval,
@@ -355,7 +355,54 @@ def _plan(env: Env, j: Joiner, inst, task: Task, i: int, a: Action, phase: str):
             plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now))
     elif kind == ActionKind.DRIVE_SAVE:
         _plan_drive(env, j, inst, task, i, a, plan, reasons)
+    elif kind == ActionKind.HRMS:
+        _plan_hrms(env, j, inst, task, i, a, phase, ctx, plan, reasons)
     return plan, sorted(dict.fromkeys(reasons))
+
+
+# What each HRMS operation needs to be known before it is sent.
+HRMS_NEEDS: dict[HrmsOp, tuple[str, ...]] = {
+    HrmsOp.CREATE_EMPLOYEE: ("work_email", "designation", "department", "manager_email"),
+    HrmsOp.OPEN_GOALS: ("work_email", "manager_email"),
+    HrmsOp.OPEN_PROBATION_REVIEW: ("work_email", "manager_email"),
+}
+
+
+def _plan_hrms(env: Env, j: Joiner, inst, task: Task, i, a: Action, phase, ctx, plan, reasons):
+    """One write to the HRMS internal API (clients/hrms.py has the assumed contract)."""
+    if not env.settings.hrms_base_url:
+        reasons.append("missing HRMS_BASE_URL")
+    for need in HRMS_NEEDS[a.op]:
+        if ctx.get(need) in (None, "") and f"missing {need}" not in reasons:
+            reasons.append(f"missing {need}")
+    if reasons:
+        return
+    data: dict[str, Any] = {
+        "work_email": j.work_email,
+        "emp_code": j.emp_code,
+        "manager_email": ctx["manager_email"],
+    }
+    if a.op == HrmsOp.CREATE_EMPLOYEE:
+        data |= {
+            "name": j.name,
+            "personal_email": j.personal_email,
+            "designation": j.designation,
+            "department": j.department,
+            "doj": j.doj.isoformat(),
+            "work_mode": "WFO" if j.work_mode == WorkMode.WFO else "WFH",
+        }
+    else:
+        data["due_on"] = inst.due_on.isoformat() if inst.due_on else None
+    if a.op == HrmsOp.OPEN_PROBATION_REVIEW:
+        data["doj"] = j.doj.isoformat()
+    rc = Recipient(Channel.HRMS, Audience.STAFF, j.work_email)
+    payload = {
+        "op": a.op.value,
+        "external_ref": f"onboarding-j{j.id}",
+        "data": data,
+        "task": task.code,
+    }
+    plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now))
 
 
 def _card(env: Env, inst, task: Task, kind, r, answers, rc: Recipient, *, is_cc: bool):

@@ -47,6 +47,7 @@ RUNTIME = {
         "CHAT_ROUTER_SERVICE_ACCOUNT",
         "DASHBOARD_ADMINS",
         "HRMS_BASE_URL",
+        "HRMS_KEY_HEADER",
         "EMAIL_*",
         "CHAT_SPACE_*",
         "SHEET_*",

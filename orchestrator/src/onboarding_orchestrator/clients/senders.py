@@ -16,7 +16,9 @@ from ..settings import get_settings
 
 @dataclass(frozen=True)
 class Message:
-    channel: str  # email | chat | calendar | chat_member | chat_space | sheet | directory | drive
+    channel: (
+        str  # email | chat | calendar | chat_member | chat_space | sheet | directory | drive | hrms
+    )
     recipient: str
     payload: dict[str, Any]
     idempotency_key: str  # real clients pass it on where the API supports it (Chat messageId)
@@ -95,6 +97,15 @@ def get_sender() -> Sender:
         "sheet": ws.SheetWriter(as_user(hr, ga.SHEETS)),
         "drive": ws.DriveSaver(as_user(hr, ga.DRIVE)),
     }
+    if settings.hrms_base_url:  # without it, hrms actions wait and say so
+        settings.require("hrms_key")
+        import requests
+
+        from .hrms import HrmsWriter
+
+        by_channel["hrms"] = HrmsWriter(
+            requests.Session(), settings.hrms_base_url, settings.hrms_key, settings.hrms_key_header
+        )
     if settings.workspace_admin:  # without it, directory rows fail and say so
         by_channel["directory"] = ws.DirectoryWriter(
             as_user(settings.workspace_admin, ga.DIRECTORY_USER)

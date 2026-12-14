@@ -856,7 +856,10 @@ tasks:
   priority: medium
   timing: {anchor: doj, offset_days: 2, basis: pdf, text: "Day 2-3"}
   to: [pratishtha]
-  agent_action: "Remind Pratishtha to create the HRMS account."
+  agent_action: "Create the joiner's HRMS account through the HRMS internal API; remind Pratishtha if it cannot be made."
+  notes: "HRMS contract to confirm (OA-12). Until HRMS_BASE_URL is set the action waits and Pratishtha gets the usual reminders."
+  actions:
+    - {kind: hrms, op: create_employee}
 
 - code: ONB-053
   name: "Check daily stand-up meetings are happening"
@@ -886,8 +889,11 @@ tasks:
   depends_on: [ONB-007]
   timing: {anchor: doj, offset_days: 9, basis: pdf, text: "Day 7-10"}
   to: [manager, pratishtha]
-  agent_action: "Send the manager the goals template and a meeting invite; remind Pratishtha to enter the goals in the tool."
-  notes: "Pratishtha then enters the goals in the tool."
+  agent_action: "Open the joiner's goal sheet in the HRMS for the manager; remind the manager and Pratishtha to fill it in."
+  notes: "Pratishtha then enters the goals in the tool. Done when HR marks it (the goals are filled in, not just opened). HRMS contract to confirm (OA-12)."
+  actions:
+    - {kind: hrms, op: open_goals}
+  done_when: done
 
 - code: ONB-055
   name: "Finance session by Pradeep"
@@ -997,9 +1003,10 @@ tasks:
   to: [manager]
   cc: [hr_team]
   agent_action: "Send the manager a feedback form and request confirmation of the joiner's permanent role; copy HR."
-  notes: "Copy to HR."
+  notes: "Copy to HR. The probation review is also opened in the HRMS (contract to confirm, OA-12)."
   actions:
     - {kind: message}
+    - {kind: hrms, op: open_probation_review}
   done_when: done
 
 # ------------------------------------------- Unitemized placeholders (disabled)

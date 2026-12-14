@@ -129,8 +129,16 @@ def fill_details(db, planner, joiner, people, **more):
 def test_every_pending_task_now_has_actions(planner):
     with_actions = {t.code for t in planner.catalog.active if t.actions}
     reminder_only = {t.code for t in planner.catalog.active if not t.actions}
-    assert len(with_actions) == 42
-    assert {"ONB-003", "ONB-026", "ONB-037", "ONB-058", "ONB-062"} <= with_actions
+    assert len(with_actions) == 44
+    assert {
+        "ONB-003",
+        "ONB-026",
+        "ONB-037",
+        "ONB-052",
+        "ONB-054",
+        "ONB-058",
+        "ONB-062",
+    } <= with_actions
     assert "ONB-002" in reminder_only  # the joiner does it; the agent only reminds
 
 

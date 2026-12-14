@@ -161,6 +161,12 @@ Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only wh
 7. A definite provider error: back to pending and answer 503, so Cloud Tasks retries with backoff;
    after `dispatch_max_attempts` (`config/rules.yaml`) the row is `failed` and HR is alerted. An unclear error (timeout)
    is `failed` at once, because we can't tell whether it was sent.
+8. Every `failed` row, whatever the cause, queues an alert to Pratishtha (`ALERT_ROLE` in
+   `messaging/dispatcher.py`) through the outbox: Chat if she has a Chat ID, otherwise email. The
+   alert says what it was, who it was for, and why it failed. It goes once per row (key
+   `alert|send_failed|<row>|<address>`), is not tied to the joiner, so pilot and withdrawal checks
+   don't hold it back, and still obeys shadow mode. If an alert fails, it is only logged, so alerts
+   never loop. If nobody is set up for the role, the failure is logged only.
 
 The sweep also picks up any row still pending 10 minutes after its send time (a lost Cloud Task)
 and gives it a new Cloud Task, as a safety net.

@@ -21,6 +21,10 @@ Cloud Tasks calls ``POST /tasks/dispatch/{id}`` at the row's send time. Order:
    SendError (bad address, Chat app not added) -> ``failed`` at once. Any other
    error means we can't tell whether it went -> ``failed`` straight away.
 
+Every ``failed`` row also queues a short alert to HR (ALERT_ROLE) through the
+outbox, so somebody looks at it. An alert that fails itself only logs: no alert
+about an alert.
+
 In shadow mode shadowed rows count toward the daily cap, so shadow runs show the
 same timing the real ones will.
 """
@@ -48,11 +52,23 @@ from ..db import (
 )
 from ..joiners.service import audit
 from ..settings import Settings
-from .outbox import schedule
-from .policy import Rules, check_joiner_message, day_window
+from .outbox import enqueue, schedule
+from .policy import IST, Rules, check_joiner_message, day_window
+from .recipients import recipients
 
 log = logging.getLogger(__name__)
 ACTOR = "dispatcher"
+ALERT_ROLE = "pratishtha"  # HR operations: hears about every message that failed
+ALERT_KIND = "send_failed"
+
+
+@dataclass(frozen=True)
+class _Run:
+    """What _close needs to queue the HR alert."""
+
+    settings: Settings
+    queue: TaskQueue
+    now: datetime
 
 
 @dataclass(frozen=True)
@@ -76,6 +92,7 @@ def dispatch(
     queue: TaskQueue,
     now: datetime,
 ) -> Result:
+    run = _Run(settings, queue, now)
     row = s.get(Outbox, outbox_id, with_for_update=True, populate_existing=True)
     if row is None:
         return Result("missing")
@@ -89,6 +106,7 @@ def dispatch(
             OutboxStatus.FAILED,
             "interrupted",
             "a previous run stopped while sending; check whether it arrived before resending",
+            run,
         )
     if not settings.enabled:
         s.rollback()
@@ -96,7 +114,9 @@ def dispatch(
 
     joiner = s.get(Joiner, row.joiner_id) if row.joiner_id is not None else None
     if joiner is not None and joiner.status != JoinerStatus.ACTIVE:
-        return _close(s, row, OutboxStatus.CANCELLED, "cancelled", f"joiner is {joiner.status}")
+        return _close(
+            s, row, OutboxStatus.CANCELLED, "cancelled", f"joiner is {joiner.status}", run
+        )
 
     if row.send_after > now:
         name = schedule(queue, row)
@@ -134,12 +154,13 @@ def dispatch(
         return Result("shadowed")
 
     if joiner is not None and not in_pilot(joiner, settings):
-        return _close(s, row, OutboxStatus.SKIPPED, "skipped", "joiner is not in the pilot")
+        return _close(s, row, OutboxStatus.SKIPPED, "skipped", "joiner is not in the pilot", run)
 
-    return _send(s, row, settings=settings, sender=sender, now=now)
+    return _send(s, row, run, sender=sender)
 
 
-def _send(s: Session, row: Outbox, *, settings: Settings, sender: Sender, now: datetime) -> Result:
+def _send(s: Session, row: Outbox, run: _Run, *, sender: Sender) -> Result:
+    now = run.now
     row.status = OutboxStatus.SENDING
     row.attempts += 1
     row.sent_at = now
@@ -151,11 +172,11 @@ def _send(s: Session, row: Outbox, *, settings: Settings, sender: Sender, now: d
     except SendError as e:
         if e.permanent:
             row = s.get(Outbox, row.id, with_for_update=True, populate_existing=True)
-            return _close(s, row, OutboxStatus.FAILED, "failed", f"permanent: {e}"[:500])
-        return _after_error(s, row.id, settings, f"{e}", definite=True)
+            return _close(s, row, OutboxStatus.FAILED, "failed", f"permanent: {e}"[:500], run)
+        return _after_error(s, row.id, run, f"{e}", definite=True)
     except Exception as e:  # noqa: BLE001 - unknown outcome; recorded, never re-sent
         log.exception("unclear send outcome for outbox %s", row.id)
-        return _after_error(s, row.id, settings, f"{type(e).__name__}: {e}", definite=False)
+        return _after_error(s, row.id, run, f"{type(e).__name__}: {e}", definite=False)
 
     row = s.get(Outbox, row.id, with_for_update=True, populate_existing=True)
     row.status = OutboxStatus.SENT
@@ -170,18 +191,21 @@ def _send(s: Session, row: Outbox, *, settings: Settings, sender: Sender, now: d
     return Result("sent", detail=provider_id or "")
 
 
-def _after_error(
-    s: Session, outbox_id: int, settings: Settings, error: str, *, definite: bool
-) -> Result:
+def _after_error(s: Session, outbox_id: int, run: _Run, error: str, *, definite: bool) -> Result:
     row = s.get(Outbox, outbox_id, with_for_update=True, populate_existing=True)
     error = error[:500]
     if not definite:
         return _close(
-            s, row, OutboxStatus.FAILED, "failed", f"unclear whether it was sent: {error}"
+            s, row, OutboxStatus.FAILED, "failed", f"unclear whether it was sent: {error}", run
         )
-    if row.attempts >= settings.max_attempts:
+    if row.attempts >= run.settings.max_attempts:
         return _close(
-            s, row, OutboxStatus.FAILED, "failed", f"gave up after {row.attempts} attempts: {error}"
+            s,
+            row,
+            OutboxStatus.FAILED,
+            "failed",
+            f"gave up after {row.attempts} attempts: {error}",
+            run,
         )
     row.status = OutboxStatus.PENDING
     row.sent_at = None
@@ -191,15 +215,69 @@ def _after_error(
     return Result("retry", retry=True, detail=error)
 
 
-def _close(s: Session, row: Outbox, status: OutboxStatus, outcome: str, reason: str) -> Result:
+def _close(
+    s: Session, row: Outbox, status: OutboxStatus, outcome: str, reason: str, run: _Run
+) -> Result:
     row.status = status
     row.last_error = reason
     audit(s, ACTOR, "outbox", row.id, outcome, {"reason": reason})
+    alerts: list[Outbox] = []
     if status == OutboxStatus.FAILED:
-        # TODO(step 4): also tell HR in Chat once the real sender exists.
         log.error("outbox %s failed: %s", row.id, reason)
+        alerts = _alert_hr(s, row, reason, run)
     s.commit()
+    for a in alerts:  # committed first, so the task can never run before the row
+        schedule(run.queue, a)
+    if alerts:
+        s.commit()
     return Result(outcome, detail=reason)
+
+
+def _alert_hr(s: Session, row: Outbox, reason: str, run: _Run) -> list[Outbox]:
+    """Queue one alert per HR recipient about a failed row. Once per row (the key),
+    never for a failed alert, and not tied to the joiner, so pilot and withdrawal
+    checks do not hold it back."""
+    if row.payload.get("kind") == ALERT_KIND:
+        log.error("alert outbox %s failed too; not alerting again", row.id)
+        return []
+    targets = recipients(s, None, ALERT_ROLE, run.now.astimezone(IST).date(), run.settings)
+    if not targets:
+        log.error("nobody set up as %s to hear about failed outbox %s", ALERT_ROLE, row.id)
+        return []
+    subject, body = alert_text(s, row, reason)
+    out = []
+    for rc in dict.fromkeys(targets):
+        a = enqueue(
+            s,
+            key=f"alert|{ALERT_KIND}|{row.id}|{rc.address.lower()}",
+            channel=rc.channel,
+            audience=Audience.STAFF,
+            recipient=rc.address,
+            payload={"subject": subject, "body": body, "kind": ALERT_KIND, "outbox_id": row.id},
+            send_after=run.now,
+            actor=ACTOR,
+        )
+        if a is not None:
+            out.append(a)
+    return out
+
+
+def alert_text(s: Session, row: Outbox, reason: str) -> tuple[str, str]:
+    joiner = s.get(Joiner, row.joiner_id) if row.joiner_id is not None else None
+    task = row.payload.get("task")
+    what = " ".join(x for x in (task, row.payload.get("subject")) if x) or row.channel.value
+    about = f" for {joiner.name}" if joiner is not None else ""
+    lines = [
+        f"A message{about} could not be sent and will not be retried.",
+        "",
+        f"What: {what}",
+        f"To: {row.recipient} ({row.channel.value})",
+        f"Why: {reason}",
+        f"Outbox row: {row.id}",
+        "",
+        "Please check whether it reached them and send it by hand if needed.",
+    ]
+    return f"Not sent: {task or row.channel.value}{about}", "\n".join(lines)
 
 
 def _remember_card(s: Session, approval_id: int | None, message_name: str) -> None:

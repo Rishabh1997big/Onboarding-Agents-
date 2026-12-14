@@ -6,6 +6,8 @@ nothing is sent to anyone. Settings live in `deploy.staging.env` (git-ignored); 
 reads it through `DEPLOY_ENV`. No secret is ever written to a file: the database password is
 made by `deploy/setup-db.sh` straight into Secret Manager.
 
+Every blank setting, and who to ask for it: [STAGING-VALUES.md](STAGING-VALUES.md).
+
 ## 0. What you need first
 
 | Need | From whom | Used in |

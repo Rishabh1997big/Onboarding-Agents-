@@ -155,12 +155,7 @@ def catalog_page() -> str:
     kinds = "<br>".join(f"{escape(EXECUTION[k])}: <b>{v}</b>" for k, v in by_exec.most_common())
     cards = (
         '<div class="cards">'
-        + stat_card(
-            "Named tasks",
-            len(active),
-            f"+ {len(cat.tasks) - len(active)} placeholders to confirm with HR",
-            hero=True,
-        )
+        + stat_card("Tasks", len(active), "Every step the onboarding document names", hero=True)
         + stat_card(
             "By stage",
             " / ".join(str(by_stage[s]) for s in (1, 2, 3, 4)),

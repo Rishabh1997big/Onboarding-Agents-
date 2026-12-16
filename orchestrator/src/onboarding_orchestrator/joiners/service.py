@@ -16,9 +16,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from ..catalog import Catalog
+from ..catalog import Catalog, get_catalog
 from ..catalog.schema import DoneWhen
-from ..db import AuditLog, Joiner, JoinerStatus, Person, TaskInstance
+from ..db import AuditLog, JobRun, Joiner, JoinerStatus, Person, TaskInstance
 from ..engine import (
     Assessment,
     JoinerProfile,
@@ -314,18 +314,40 @@ def record_background_check(
     return inst
 
 
+@dataclass(frozen=True)
+class SessionSet:
+    inst: TaskInstance
+    shared_with: list[int]  # the other joiners the same time was set for (group session)
+
+
 def set_task_session(
-    s: Session, joiner_id: int, code: str, starts_at: datetime | None, actor: str
-) -> TaskInstance:
-    """Record (or clear, with None) when the task's calendar session starts."""
+    s: Session,
+    joiner_id: int,
+    code: str,
+    starts_at: datetime | None,
+    actor: str,
+    catalog: Catalog | None = None,
+) -> SessionSet:
+    """Record (or clear, with None) when the task's calendar session starts.
+
+    For a group session (a calendar action with ``shared: true``) the time is one
+    session for the whole group, so it is also set for the other joiners in it:
+    those the host was asked about and who have no time yet, or, when the time is
+    changed, those booked at the old time and not yet invited. Clearing stays with
+    this joiner."""
     if starts_at is not None and starts_at.tzinfo is None:
         raise Invalid("starts_at needs a time zone, e.g. 2027-01-04T11:00:00+05:30")
     j = get_joiner(s, joiner_id)
     inst = _instance(j, code)
     if inst.session_at == starts_at:
-        return inst
+        return SessionSet(inst, [])
     before = inst.session_at
     inst.session_at = starts_at
+    others = []
+    if starts_at is not None:
+        others = _same_group(s, inst, before, catalog or get_catalog())
+        for o in others:
+            o.session_at = starts_at
     _flush(s)
     audit(
         s,
@@ -338,9 +360,45 @@ def set_task_session(
             "code": inst.task_code,
             "from": before and before.isoformat(),
             "to": starts_at and starts_at.isoformat(),
+            "shared_with": [o.joiner_id for o in others],
         },
     )
-    return inst
+    return SessionSet(inst, [o.joiner_id for o in others])
+
+
+def _same_group(
+    s: Session, inst: TaskInstance, before: datetime | None, catalog: Catalog
+) -> list[TaskInstance]:
+    """The other open instances in the same group session as `inst` (see above)."""
+    task = catalog.get(inst.task_code)
+    a = task.shared_session
+    if a is None:
+        return []
+    q = (
+        select(TaskInstance)
+        .join(Joiner, TaskInstance.joiner_id == Joiner.id)
+        .where(
+            TaskInstance.task_code == inst.task_code,
+            TaskInstance.id != inst.id,
+            TaskInstance.applicable.is_(True),
+            TaskInstance.status != TaskStatus.COMPLETED,
+            Joiner.status == JoinerStatus.ACTIVE,
+        )
+    )
+    if before is not None:
+        return list(s.scalars(q.where(TaskInstance.session_at == before)))
+    waiting = list(s.scalars(q.where(TaskInstance.session_at.is_(None))))
+    index = task.actions.index(a)
+    asked = set(
+        s.scalars(
+            select(JobRun.period_key).where(
+                JobRun.period_key.in_(
+                    [f"act|j{o.joiner_id}|{task.code}|{index}|ask" for o in waiting]
+                )
+            )
+        )
+    )
+    return [o for o in waiting if f"act|j{o.joiner_id}|{task.code}|{index}|ask" in asked]
 
 
 def assess(j: Joiner, planner: Planner, today: date) -> tuple[list[Assessment], Summary]:

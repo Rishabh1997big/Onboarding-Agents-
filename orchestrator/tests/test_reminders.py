@@ -130,18 +130,20 @@ def test_session_reminder_an_hour_before():
 
 
 def test_laptop_not_arrived_alerts_admin_then_escalates_after_two_hours():
-    answered = {"outcome": "no", "outcome_at": at(1, 4, 9, 40)}
-    first = plan("ONB-017", at(1, 4, 9, 45), **answered)
-    assert first == [("follow_up:0:on_outcome", ("partap",), "urgent")]  # before 10:00 too
-    later = plan("ONB-017", at(1, 4, 11, 40), **answered)
-    assert ("follow_up:1:on_outcome", ("shweta", "niranjan"), "serious") in later
+    # Confirmed 2026-12-15: the 2 hours count from the 10:30 check, not from the answer.
+    answered = {"outcome": "no", "outcome_at": at(1, 4, 11, 15)}
+    first = plan("ONB-017", at(1, 4, 11, 16), **answered)
+    assert first == [("follow_up:0:on_outcome", ("partap",), "urgent")]
+    serious = ("follow_up:1:on_outcome", ("shweta", "niranjan"), "serious")
+    assert serious not in plan("ONB-017", at(1, 4, 12, 29), **answered)
+    assert serious in plan("ONB-017", at(1, 4, 12, 30), **answered)
 
 
 def test_delayed_alert_stops_once_resolved():
-    answered = {"outcome": "no", "outcome_at": at(1, 4, 9, 40)}
-    done = plan("ONB-017", at(1, 4, 11, 40), status=TaskStatus.COMPLETED, **answered)
+    answered = {"outcome": "no", "outcome_at": at(1, 4, 10, 40)}
+    done = plan("ONB-017", at(1, 4, 12, 40), status=TaskStatus.COMPLETED, **answered)
     assert [k for k, *_ in done] == ["follow_up:0:on_outcome"]
-    changed = plan("ONB-017", at(1, 4, 11, 40), outcome="yes", outcome_at=at(1, 4, 9, 40))
+    changed = plan("ONB-017", at(1, 4, 12, 40), outcome="yes", outcome_at=at(1, 4, 10, 40))
     assert not [k for k, *_ in changed if k.startswith("follow_up")]
 
 
@@ -216,6 +218,70 @@ def test_joiners_own_manager_is_used(db, planner, joiner):
     run_sweep(db, planner, ON, StubTaskQueue(), at(12, 30))
     fu = keyed(db, joiner.id, "|ONB-007|follow_up:0:days_before_doj|")
     assert "manager@bigsteptech.com" in {r.recipient for r in fu}
+
+
+def test_session_reminder_to_the_joiner_skips_the_cap(db, planner, joiner):
+    # Held to the next day by the 3-a-day cap, it would arrive after the session.
+    from onboarding_orchestrator.db import Audience, TaskInstance
+
+    inst = db.scalars(
+        select(TaskInstance).where(
+            TaskInstance.joiner_id == joiner.id, TaskInstance.task_code == "ONB-030"
+        )
+    ).one()
+    inst.session_at = at(1, 4, 11, 0)
+    db.flush()
+    run_sweep(db, planner, ON, StubTaskQueue(), at(1, 4, 10, 5))
+    rows = keyed(db, joiner.id, "|ONB-030|follow_up:0:minutes_before_session|")
+    [to_joiner] = [r for r in rows if r.audience == Audience.JOINER]
+    assert to_joiner.exempt is True
+
+
+def test_pre_joining_reminders_go_twice_as_fast_in_the_last_3_days():
+    # HR (2026-12-15): RULE-04 is about the pre-joining checklist (stages 1 and 2).
+    # Joining on Thu 14 Jan: ONB-010's "every 3 days" becomes daily from Mon 11.
+    p = JoinerProfile(date(2026, 12, 7), date(2027, 1, 14), WorkMode.WFO, is_fresher=True)
+    t = CAT.get("ONB-010")
+    d = engine_due_date(t, p, CAL)
+    rule = CAT.rules.last_days_before_joining
+    off = CAT.rules.model_copy(
+        update={"last_days_before_joining": rule.model_copy(update={"enabled": False})}
+    )
+
+    def days(rules):
+        out = []
+        for n in range(1, 14):
+            day = date(2027, 1, n)
+            now = datetime.combine(day, time(10, 30), IST)
+            rs = reminders_due(
+                t,
+                TaskView(due_on=d),
+                doj=p.doj,
+                now=now,
+                cal=CAL,
+                rules=rules,
+                reminder_time=time(10),
+            )
+            if any(r.kind.endswith(":every_days") for r in rs):
+                out.append(day.day)
+        return out
+
+    assert rule.enabled and rule.stages == (1, 2)
+    assert days(off) == [7, 11, 13]
+    assert days(CAT.rules) == [7, 11, 12, 13]
+
+
+def test_twice_as_fast_window_is_3_working_days():
+    rule = CAT.rules.last_days_before_joining
+    thu = date(2027, 1, 14)
+    assert rule.applies(2, date(2027, 1, 11), thu, CAL)  # Mon, Tue, Wed before a Thursday
+    assert not rule.applies(2, date(2027, 1, 8), thu, CAL)  # before the window
+    assert not rule.applies(2, thu, thu, CAL)  # joining day itself
+    assert not rule.applies(3, date(2027, 1, 12), thu, CAL)  # not a pre-joining task
+    # A Monday joiner: Wed, Thu, Fri, not the weekend.
+    mon = date(2027, 1, 4)
+    assert rule.applies(1, date(2026, 12, 30), mon, CAL)
+    assert not rule.applies(1, date(2026, 12, 29), mon, CAL)
 
 
 # ---- the HTTP side -------------------------------------------------------------

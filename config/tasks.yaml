@@ -1,11 +1,10 @@
 # =====================================================================
-# Onboarding task catalog: ONB-001 to ONB-067
+# Onboarding task catalog: ONB-001 to ONB-062
 #
 # Source: BigStep_HR_Onboarding_Task_Tracker_v2 (built from
 # "BigStep HR AI Agent - Onboarding Automation.pdf").
-# ONB-001..062 are the steps the PDF names. ONB-063..067 are placeholders
-# for the 5 steps the PDF counts (67) but never names; they are disabled
-# until HR names them (Open Question #1).
+# The PDF counts 67 steps but names 62. HR said on 2026-12-15 to skip the
+# other 5, so the catalog has the 62 named steps only.
 #
 # Field reference
 #   stage         1 offer accepted | 2 before day one | 3 day one | 4 first three months | 0 unitemized
@@ -306,11 +305,11 @@ tasks:
   owner: hr_ai_agent
   applies_to: all
   priority: high
-  timing: {anchor: doj, offset_days: 0, basis: pdf, time: "08:00", text: "First day, 8:00 AM"}
+  timing: {anchor: doj, offset_days: 0, basis: pdf, time: "10:00", text: "First day, 10:00 AM (HR, 2026-12-15; the PDF said 8:00)"}
   to: [new_joiner]
-  agent_action: "Send a welcome email and G-Chat message at 8:00 AM."
-  reminders: "Sent at 8:00 AM."
-  notes: "8:00 AM clashes with the 'no messages 8 PM - 9 AM' rule - see Open Questions #2."
+  agent_action: "Send a welcome email and G-Chat message at 10:00 AM."
+  reminders: "Sent at 10:00 AM."
+  notes: "HR moved this from 8:00 to 10:00 AM, so it no longer falls in quiet hours (Open Questions #2)."
   actions:
     - {kind: message}
 
@@ -322,17 +321,17 @@ tasks:
   applies_to: all
   priority: high
   depends_on: [ONB-015]
-  timing: {anchor: doj, offset_days: 0, basis: pdf, time: "09:30", text: "First day, 9:30 AM"}
+  timing: {anchor: doj, offset_days: 0, basis: pdf, time: "10:30", text: "First day, 10:30 AM (HR, 2026-12-15; the PDF said 9:30)"}
   to: [new_joiner, partap]
   cc: [shweta, niranjan]
-  agent_action: "Ask the new joiner if the laptop arrived at 9:30 AM; urgently email Partap if not; copy Shweta and Niranjan if more than 2 hours late."
-  reminders: "9:30 AM check; urgent email to Partap if not arrived; Shweta and Niranjan if more than 2 hours late (serious problem)."
+  agent_action: "Ask the new joiner if the laptop arrived at 10:30 AM; urgently email Partap if not; copy Shweta and Niranjan if more than 2 hours late."
+  reminders: "10:30 AM check; urgent email to Partap if not arrived; Shweta and Niranjan if more than 2 hours late (serious problem)."
   outcomes: ["yes", "no"]
   follow_up:
     - {on_outcome: "no", to: [partap], severity: urgent}
-    - {on_outcome: "no", after_minutes: 120, to: [shweta, niranjan], severity: serious, basis: assumed, note: "2 hours counted from the 9:30 AM check (Open Questions #8)"}
+    - {on_outcome: "no", after_minutes: 120, to: [shweta, niranjan], severity: serious, basis: assumed, note: "2 hours counted from the 10:30 AM check (confirmed 2026-12-15)"}
   serious_problem: "Laptop more than 2 hours late on day one"
-  notes: "'2 hours late' baseline not defined - see Open Questions #8."
+  notes: "'2 hours late' counts from the 10:30 AM laptop check (confirmed 2026-12-15)."
   actions:
     - {kind: question, to: [new_joiner]}
   done_outcomes: ["yes"]
@@ -643,10 +642,10 @@ tasks:
   approver: [pratishtha]
   applies_to: all
   priority: low
-  timing: {anchor: doj, offset_days: 0, basis: pdf, time: "16:00", text: "First day, 4:00 PM"}
+  timing: {anchor: doj, offset_days: 0, basis: pdf, time: "15:00", text: "First day, 3:00 PM (HR, 2026-12-15; the PDF said 4:00 PM)"}
   to: [new_joiner, pratishtha]
-  agent_action: "Send the checklist to the new joiner at 4:00 PM and ask Pratishtha to check it once done."
-  reminders: "Sent at 4:00 PM."
+  agent_action: "Send the checklist to the new joiner at 3:00 PM and ask Pratishtha to check it once done."
+  reminders: "Sent at 3:00 PM."
   actions:
     - {kind: draft, to: [new_joiner]}
 
@@ -693,7 +692,7 @@ tasks:
     - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
   notes: "Next group session - date comes from Vidit. PDF calls this 'Agent does it' though Vidit runs it - see Open Questions #12."
   actions:
-    - {kind: calendar, doj_offset: 0, basis: assumed, note: "Ask Vidit for the date from day one"}
+    - {kind: calendar, doj_offset: 0, shared: true, basis: assumed, note: "Ask Vidit for the date from day one; one group session for every joiner waiting"}
 
 - code: ONB-042
   name: "Values and culture session with Shweta"
@@ -710,7 +709,7 @@ tasks:
     - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
   notes: "Within the first week. PDF calls this 'Agent does it' though Shweta runs it - see Open Questions #12."
   actions:
-    - {kind: calendar, lead_days: 6, basis: assumed, note: "Ask Shweta for a slot on day one"}
+    - {kind: calendar, lead_days: 6, shared: true, basis: assumed, note: "Ask Shweta for a slot on day one; group session assumed (to confirm with HR)"}
 
 - code: ONB-043
   name: "Data security session with Balram"
@@ -727,7 +726,7 @@ tasks:
     - {minutes_before_session: 60, basis: assumed, note: "PDF gives no lead time"}
   notes: "Date comes from Balram. PDF calls this 'Agent does it' though Balram runs it - see Open Questions #12."
   actions:
-    - {kind: calendar, lead_days: 3, basis: assumed}
+    - {kind: calendar, lead_days: 3, shared: true, basis: assumed, note: "Group session assumed (to confirm with HR)"}
 
 - code: ONB-044
   name: "VTS joiners: data security training video"
@@ -962,7 +961,7 @@ tasks:
   agent_action: "Send an invite to the monthly session."
   notes: "Next 28th on or after the joining date (not moved for weekends)."
   actions:
-    - {kind: calendar, default_time: "16:00", basis: assumed, note: "PDF gives the day, not the time"}
+    - {kind: calendar, default_time: "16:00", shared: true, basis: assumed, note: "PDF gives the day, not the time; one session for every joiner that month"}
 
 - code: ONB-060
   name: "30-day check-in call"
@@ -1008,64 +1007,3 @@ tasks:
     - {kind: message}
     - {kind: hrms, op: open_probation_review}
   done_when: done
-
-# ------------------------------------------- Unitemized placeholders (disabled)
-- code: ONB-063
-  name: "Additional onboarding step 1 - not individually specified in PDF"
-  stage: 0
-  execution: tbc
-  owner: tbc
-  applies_to: tbc
-  priority: medium
-  timing: {anchor: tbc, basis: not_in_pdf, text: "Not specified in source PDF"}
-  agent_action: "Placeholder only. Replace with the exact missing task after HR confirms it."
-  placeholder: true
-  notes: "PDF states 67 steps but its stage tables list 62 - see Open Questions #1."
-
-- code: ONB-064
-  name: "Additional onboarding step 2 - not individually specified in PDF"
-  stage: 0
-  execution: tbc
-  owner: tbc
-  applies_to: tbc
-  priority: medium
-  timing: {anchor: tbc, basis: not_in_pdf, text: "Not specified in source PDF"}
-  agent_action: "Placeholder only. Replace with the exact missing task after HR confirms it."
-  placeholder: true
-  notes: "PDF states 67 steps but its stage tables list 62 - see Open Questions #1."
-
-- code: ONB-065
-  name: "Additional onboarding step 3 - not individually specified in PDF"
-  stage: 0
-  execution: tbc
-  owner: tbc
-  applies_to: tbc
-  priority: medium
-  timing: {anchor: tbc, basis: not_in_pdf, text: "Not specified in source PDF"}
-  agent_action: "Placeholder only. Replace with the exact missing task after HR confirms it."
-  placeholder: true
-  notes: "PDF states 67 steps but its stage tables list 62 - see Open Questions #1."
-
-- code: ONB-066
-  name: "Additional onboarding step 4 - not individually specified in PDF"
-  stage: 0
-  execution: tbc
-  owner: tbc
-  applies_to: tbc
-  priority: medium
-  timing: {anchor: tbc, basis: not_in_pdf, text: "Not specified in source PDF"}
-  agent_action: "Placeholder only. Replace with the exact missing task after HR confirms it."
-  placeholder: true
-  notes: "PDF states 67 steps but its stage tables list 62 - see Open Questions #1."
-
-- code: ONB-067
-  name: "Additional onboarding step 5 - not individually specified in PDF"
-  stage: 0
-  execution: tbc
-  owner: tbc
-  applies_to: tbc
-  priority: medium
-  timing: {anchor: tbc, basis: not_in_pdf, text: "Not specified in source PDF"}
-  agent_action: "Placeholder only. Replace with the exact missing task after HR confirms it."
-  placeholder: true
-  notes: "PDF states 67 steps but its stage tables list 62 - see Open Questions #1."

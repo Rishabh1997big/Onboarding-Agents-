@@ -47,9 +47,8 @@ def test_create_returns_tracker_dashboard(client):
 def test_detail_lists_every_catalog_task(client, joiner_id):
     body = client.get(f"/api/joiners/{joiner_id}", params=TODAY).json()
     tasks = {t["code"]: t for t in body["tasks"]}
-    assert len(tasks) == 67
+    assert len(tasks) == 62
     assert tasks["ONB-001"]["health"] == "overdue"
-    assert tasks["ONB-063"]["health"] == "to_be_confirmed"
 
 
 def test_list_filters_by_status(client, joiner_id):

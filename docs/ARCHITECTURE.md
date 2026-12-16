@@ -40,7 +40,7 @@ Sources: `BigStep HR AI Agent - Onboarding Automation.pdf` (the requirement: *wh
 | F5 | Draft text with the AI; a person approves it before it is sent | PDF: "Agent prepares, a person approves" |
 | F6 | Record decisions (Approve / Hold / Reject, Match / Mismatch, Yes / No) | PDF: "A person decides" |
 | F7 | Escalate late steps: due date, 1 day late, 2 days late, plus serious problems | RULE-02, RULE-03 |
-| F8 | New-joiner messages: at most 3 a day, none between 8 PM and 9 AM | RULE-01 |
+| F8 | New-joiner messages: at most 3 a day (calendar invites don't count), none between 8 PM and 9 AM | RULE-01 |
 | F9 | Reports: live tracker, daily summary, readiness check, weekly summary, monthly report | RPT-01..05 |
 | F10 | Understand joiner replies in Chat and answer or route them, within scope | Manager review |
 
@@ -74,7 +74,7 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 | `POST /jobs/reports/{daily,readiness,weekly,monthly}` | Cloud Scheduler: 09:30 daily, 17:00 readiness, Monday 10:00, first working day (call every day; the route decides) | OIDC | Build the report (`reports/`) and queue it once per day / week / month; `not_due` on other days |
 | `POST /jobs/sync-joiners` | Cloud Scheduler (hourly, working hours) | OIDC | New rows of the recruiter's master sheet (`SHEET_MASTER_ID`) with a joining date today or later become joiners (`joiners/sheet_sync.py`); existing joiners and past joiners are never touched; unreadable rows are reported by row number |
 | `GET /api/reports/{kind}?on=` | Dashboard | IAP, staff | What the report says (or would say on `on`), without sending |
-| `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (8:00 welcome, 9:30 laptop check, 4:00 PM checklist) |
+| `POST /tasks/run` | Cloud Tasks | OIDC | One exact-time step for one joiner (10:00 welcome, 10:30 laptop check, 3:00 PM checklist) |
 | `POST /tasks/dispatch/{outbox_id}` | Cloud Tasks | OIDC | Send one outbox message after the safety checks |
 | `POST /chat/actions` | 1:1 Chat router (card buttons with `app=onboarding`) | OIDC, only `CHAT_ROUTER_SERVICE_ACCOUNT` | Raw Chat add-on click event (as the HR agent gets it); the answer replaces the card. `ob_approve` / `ob_hold` / `ob_reject` decide an approval (only a person holding the approver role); `ob_yes` / `ob_no` / `ob_match` / `ob_mismatch` record a task answer; `ob_done` completes a task; `ob_edit` waits for the agent. The router's allowlist for `onboarding` must list the same `fn` names |
 | `/api/approvals` | Dashboard | IAP, staff | Pending approvals (incl. on hold); `POST /{id}/decision` approve / hold / reject |
@@ -128,6 +128,17 @@ A duplicate key is ignored. For each new row a Cloud Task is enqueued for its `s
 named after the row and time, so a second enqueue is rejected too.
 
 - Day-based reminders are queued from `reminder_time` (10:00 IST, `config/rules.yaml`); a missed day is not caught up.
+- RULE-04 (`last_days_before_joining`, HR 2026-12-15): in the last 3 **working** days before joining
+  (a Monday joiner: Wednesday to Friday), the `every_days`
+  reminders of pre-joining tasks (stages 1 and 2) come twice as often (every 2 days becomes daily,
+  never more than once a day).
+- Reminders before a booked session are `exempt` (see C): held by the cap, they would arrive after it.
+  A task the agent finishes by sending the invite (ONB-041, 042, 043, 059) still gets its session
+  reminder after it is done; other tasks only while open.
+- Group sessions (see H): staff get **one** reminder per occasion for the whole group (same
+  session time, or same due date), naming everyone in it, key `grp|<code>|<rule>|<occasion>|<email>`.
+- An answer alert with `after_minutes` on a timed step counts from the step's time: the laptop
+  alert goes 2 hours after the 10:30 check, at 12:30 (confirmed 2026-12-15).
 - Recipients: the joiner by email (personal, work email from the joining date); per-joiner people
   from `joiners.*_id`; fixed staff from `people.roles`, falling back to `EMAIL_<ROLE>`. Staff with a
   `chat_user_id` get Chat, others email. A role nobody fills is listed as `unresolved` and audited.
@@ -135,8 +146,8 @@ named after the row and time, so a second enqueue is rejected too.
   session times from `PUT .../session`; the next sweep sends their alerts and reminders.
 
 **C. Exact times (Cloud Tasks → `/tasks/run/{joiner}/{code}?at=`, `messaging/actions.py`):** the
-sweep books a Cloud Task for each fixed-time step (tasks with a `time`: ONB-016 welcome 08:00, ONB-017
-laptop check 09:30, ONB-038 checklist 16:00) up to 36 hours ahead, and runs a step itself if its
+sweep books a Cloud Task for each fixed-time step (tasks with a `time`: ONB-016 welcome 10:00, ONB-017
+laptop check 10:30, ONB-038 checklist 15:00; HR moved them on 2026-12-15 from the PDF's 8:00, 9:30 and 4:00 PM) up to 36 hours ahead, and runs a step itself if its
 time has passed (a lost Cloud Task). Each run:
 1. Does nothing if the step no longer matches (joiner not active, task done, or `at` is no longer
    the planned time because the joining date moved), and runs once (`job_runs` row).
@@ -144,8 +155,9 @@ time has passed (a lost Cloud Task). Each run:
 3. Runs the task's `actions` like the sweep does (flow H): ONB-016 sends the welcome and completes,
    ONB-017 asks yes / no, ONB-038 is a draft for Pratishtha to approve first.
 
-Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only while
-`fixed_time_exempt: true` in `config/rules.yaml` (HR to decide, Open Questions #2 and #3). Off, the 8:00 welcome waits for 9:00.
+Rows to the joiner are `exempt`: they skip quiet hours and the daily cap while
+`fixed_time_exempt: true` in `config/rules.yaml` (on), so the cap never pushes a timed step to the next
+day. They still count toward the 3. HR's times are outside quiet hours anyway.
 
 **D. Dispatch (`/tasks/dispatch/{id}`):**
 1. Return straight away if the row is already finished (safe to run twice). A row left in `sending`
@@ -154,6 +166,9 @@ Rows to the joiner are `exempt`: they skip quiet hours and the daily cap only wh
    is no longer active, the row is `cancelled`.
 3. Messages **to the joiner** only: quiet hours (8 PM to 9 AM) or the 3-a-day limit reached:
    re-enqueue for the next allowed slot. A per-joiner lock keeps the count right when two go at once.
+   Calendar invites neither count toward the limit nor wait for it (HR, 2026-12-15).
+   On the joining day a message to the joiner also waits until the welcome (ONB-016) is out, so the
+   welcome always comes first. Timed rows don't wait, and after 2 hours (welcome missed) nothing does.
 4. If `ONBOARDING_SEND_ENABLED` is off (shadow mode), log what would be sent (`shadowed`) and stop.
    Shadow mode covers every joiner, and shadowed rows count toward the daily limit.
 5. Sending is on but the joiner isn't in the pilot (`pilot` flag or the allowlist): `skipped`.
@@ -206,7 +221,20 @@ task the agent does has a list of actions. Kinds: `message`, `question` (answer 
 4. A task is finished by its `done_when`: `sent` (every action ran), `answer` (one of
    `done_outcomes`), `fields` (the collected fields are filled), `approved`, `signed` or `done`
    (the person presses Done). `on_approve_set: {is_senior: true}` sets a joiner flag from a decision.
-5. Writes (`clients/workspace.py`) are all safe to repeat: Calendar events have our own id (409 →
+5. **Group sessions** (`calendar` with `shared: true`: ONB-041 Vidit, ONB-042 Shweta, ONB-043
+   Balram, ONB-059 Nitish). One session for every joiner waiting for it, not one per joiner:
+   - The host gets one request a day (`calendar_ask_group`) listing everyone still waiting.
+   - `PUT .../session` for one joiner sets the same time for everyone the host was asked about who
+     has no time yet (or, when changing it, everyone booked at the old time and not yet invited).
+     The answer lists them in `shared_with`.
+   - One meeting: event id `ob<code>s<start>`; the invite row carries the whole group as
+     attendees and is keyed by that list, so ten joiners make one Calendar write. Google sends each
+     joiner their own invite.
+   - A joiner who comes later joins the next booked session on or after their joining date (the
+     meeting is updated with them added), without a new request to the host.
+   - ONB-059 has a known time (the 28th, 16:00): everyone due that day is in one meeting.
+   - Whether Shweta's and Balram's sessions are group sessions is assumed; HR to confirm.
+6. Writes (`clients/workspace.py`) are all safe to repeat: Calendar events have our own id (409 →
    update), Chat memberships 409 = already in, Sheets rows are matched by email / emp code and
    updated or appended (columns found by header text), Drive copies only if the name is not in the
    folder, Directory updates return the user id, kept as the joiner's Chat id.
@@ -399,14 +427,13 @@ onboarding-agent/                     # one repo, two services
 
 ---
 
-## 7. Task count: 62 or 67
+## 7. Task count: 62, not 67
 
 The onboarding PDF says 67 steps and its summary adds up to 67 (29 + 10 + 26 + 2), but its stage
 tables list only **62** steps by name. The tables also disagree with the summary by kind of help
 (Agent does it 31 not 29, Prepares/approves 9 not 10, Person does/agent reminds 20 not 26).
-So 5 steps are counted but never described. The tracker keeps them as placeholders ONB-063 to
-ONB-067 (Open Question #1). We build the 62 named steps; HR names the other 5 or confirms the
-summary is wrong, and they are added to `tasks.yaml` with no code change.
+HR said on 2026-12-15 to skip the 5 unnamed steps, so `tasks.yaml` has the 62 named steps only.
+A step added later goes into `tasks.yaml` with no code change.
 
 ---
 

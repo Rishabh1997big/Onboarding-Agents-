@@ -68,7 +68,7 @@ def test_migration_downgrades_and_upgrades(db_engine):
 def test_example_joiner_plans_tracker_due_dates(db, planner):
     j = service.create_joiner(db, example(), planner, "test")
     t = tasks_of(j)
-    assert sorted(t) == [f"ONB-{n:03d}" for n in range(1, 63)]  # placeholders not planned
+    assert sorted(t) == [f"ONB-{n:03d}" for n in range(1, 63)]
     assert sum(x.applicable for x in t.values()) == 57
     assert {c: x.due_on for c, x in t.items() if x.applicable} == {
         c: d for c, d in TRACKER_DUE.items() if t[c].applicable

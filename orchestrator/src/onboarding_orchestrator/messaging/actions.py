@@ -9,12 +9,19 @@ For every open, applicable task with actions, each action is evaluated:
 - waiting     a task it depends on is open, an earlier draft is not approved, or a
               value it needs is unknown (a person, a link, a space id ...): `reasons`
 - due         ready: the sweep (or Cloud Tasks, for timed steps) runs it now
-- missed      a timed step (8:00 welcome ...) more than LATE_LIMIT late: not sent
+- missed      a timed step (10:00 welcome ...) more than LATE_LIMIT late: not sent
 - skipped     not needed: its skip_if_done task is done
 
 Running an action writes outbox rows (messages and Google writes alike), so every
 send is once-only, shadow-mode aware and retried by the dispatcher. A draft becomes
 an approval; a calendar action first asks the owner for a time, then invites.
+
+A shared calendar action (``shared: true``: Vidit's vision session ...) is one group
+session for many joiners. The host gets one request a day listing everyone still
+waiting, one time set on the dashboard is used for all of them (joiners/service.py),
+and there is one meeting: each joiner's invite row carries the whole group as
+attendees, keyed by that list, so ten joiners make one calendar write, not ten. A
+joiner who comes later joins the next session already booked, without a new request.
 
 When the task is done depends on `done_when` (Task.finish): sent, an answer, Done
 pressed, fields filled in, approved or signed.
@@ -22,6 +29,7 @@ pressed, fields filled in, approved or signed.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -49,7 +57,7 @@ from ..settings import Settings
 from .outbox import enqueue
 from .policy import IST
 from .recipients import Recipient, emails, recipients
-from .texts import Messages, context, get_messages, render
+from .texts import Messages, context, get_messages, joiner_line, names, render
 
 ACTOR = "agent"
 JOB = "action"
@@ -77,7 +85,7 @@ def action_at(task: Task, a: Action, inst: TaskInstance, doj: date, planner: Pla
 
 
 def step_at(task: Task, due_on: date | None) -> datetime | None:
-    """A timed step's exact time (tasks with a `time`: 8:00 welcome ...)."""
+    """A timed step's exact time (tasks with a `time`: 10:00 welcome ...)."""
     if task.timing.time is None or due_on is None:
         return None
     return datetime.combine(due_on, time.fromisoformat(task.timing.time), IST)
@@ -203,10 +211,96 @@ def _evaluate_one(env: Env, j, inst, task: Task, i: int, a: Action, deps, draft_
 
 
 def _calendar_phase(env: Env, j, inst, task: Task, a: Action) -> str:
-    session = inst.session_at
-    if session is None and a.default_time and inst.due_on is not None:
-        session = datetime.combine(inst.due_on, time.fromisoformat(a.default_time), IST)
+    session = _session_start(env, j, inst, task, a)
     return f"invite{int(session.timestamp())}" if session is not None else "ask"
+
+
+def _default_start(inst: TaskInstance, a: Action) -> datetime | None:
+    if a.default_time and inst.due_on is not None:
+        return datetime.combine(inst.due_on, time.fromisoformat(a.default_time), IST)
+    return None
+
+
+def _session_start(env: Env, j, inst, task: Task, a: Action) -> datetime | None:
+    """The session's start: set by HR, else default_time, else (shared) the next
+    group session already booked that is on or after the joining date."""
+    start = inst.session_at or _default_start(inst, a)
+    if start is None and a.shared:
+        start = _upcoming(env, task.code, j)
+    return start
+
+
+# ---- group sessions (shared calendar actions) ----------------------------------------
+
+
+def _group_rows(env: Env, code: str) -> list[tuple[TaskInstance, Joiner]]:
+    """Every active joiner's applicable instance of the task, in joining order."""
+    q = (
+        select(TaskInstance, Joiner)
+        .join(Joiner, TaskInstance.joiner_id == Joiner.id)
+        .where(
+            TaskInstance.task_code == code,
+            TaskInstance.applicable.is_(True),
+            Joiner.status == JoinerStatus.ACTIVE,
+        )
+        .order_by(Joiner.doj, Joiner.name, Joiner.id)
+    )
+    return [(i, jj) for i, jj in env.s.execute(q)]
+
+
+def _time_come(env: Env, task: Task, a: Action, inst: TaskInstance, jj: Joiner) -> bool:
+    at = action_at(task, a, inst, jj.doj, env.planner, env.settings)
+    return at is None or env.now >= at
+
+
+def _upcoming(env: Env, code: str, j: Joiner) -> datetime | None:
+    """The next booked group session a newly due joiner can still join."""
+    q = (
+        select(TaskInstance.session_at)
+        .join(Joiner, TaskInstance.joiner_id == Joiner.id)
+        .where(
+            TaskInstance.task_code == code,
+            TaskInstance.applicable.is_(True),
+            TaskInstance.joiner_id != j.id,
+            TaskInstance.session_at > max(env.now, datetime.combine(j.doj, time(), IST)),
+            Joiner.status == JoinerStatus.ACTIVE,
+        )
+        .order_by(TaskInstance.session_at)
+        .limit(1)
+    )
+    return env.s.scalar(q)
+
+
+def _waiting_for_time(env: Env, task: Task, a: Action, j: Joiner) -> list[Joiner]:
+    """Joiners whose turn has come and who have no session yet (j always included)."""
+    out = []
+    for i, jj in _group_rows(env, task.code):
+        if jj.id == j.id or (
+            i.status != TaskStatus.COMPLETED
+            and _session_start(env, jj, i, task, a) is None
+            and _time_come(env, task, a, i, jj)
+        ):
+            out.append(jj)
+    return out
+
+
+def _in_session(env: Env, task: Task, a: Action, j: Joiner, start: datetime) -> list[Joiner]:
+    """Everyone in the session that starts at `start` (j always included): those
+    already booked into it, and those whose default time puts them there today."""
+    out = []
+    for i, jj in _group_rows(env, task.code):
+        if jj.id == j.id:
+            out.append(jj)
+        elif i.session_at is not None:
+            if i.session_at == start:
+                out.append(jj)
+        elif _default_start(i, a) == start and _time_come(env, task, a, i, jj):
+            out.append(jj)
+    return out
+
+
+def _digest(values: list[str]) -> str:
+    return hashlib.sha1("|".join(values).encode()).hexdigest()[:12]
 
 
 def _approved(s: Session, inst: TaskInstance) -> Approval | None:
@@ -242,9 +336,11 @@ def _resolve(env: Env, j: Joiner, roles, reasons: list[str]) -> list[tuple[str, 
     return out
 
 
-def _row(j, inst, task, i, phase, rc: Recipient, payload, now, exempt=False) -> dict[str, Any]:
+def _row(
+    j, inst, task, i, phase, rc: Recipient, payload, now, exempt=False, key=None
+) -> dict[str, Any]:
     return {
-        "key": f"j{j.id}|{task.code}|a{i}|{phase}|{rc.address.lower()}",
+        "key": key or f"j{j.id}|{task.code}|a{i}|{phase}|{rc.address.lower()}",
         "channel": rc.channel,
         "audience": rc.audience,
         "recipient": rc.address,
@@ -426,34 +522,53 @@ def _card(env: Env, inst, task: Task, kind, r, answers, rc: Recipient, *, is_cc:
 def _plan_calendar(env: Env, j, inst, task: Task, i, a: Action, phase, ctx, plan, reasons, text):
     if phase == "ask":
         owner = task.owner if task.owner not in NOT_MESSAGED else "pratishtha"
-        r = text("calendar_ask")
+        key = None
+        if a.shared:  # one request a day to the host, listing everyone waiting
+            group = _waiting_for_time(env, task, a, j)
+            ctx["joiner_list"] = "\n".join(joiner_line(x) for x in group)
+            r = text("calendar_ask_group")
+        else:
+            r = text("calendar_ask")
         for _, rc in _resolve(env, j, [owner], reasons):
             payload = {"subject": r.subject, "body": r.body, "task": task.code, "kind": "ask"}
-            plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now))
+            if a.shared:
+                key = f"grp|{task.code}|a{i}|ask|{env.today.isoformat()}|{rc.address.lower()}"
+            plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now, key=key))
         return
-    start = inst.session_at
-    if start is None:  # default_time: the session is at a known time
-        start = datetime.combine(inst.due_on, time.fromisoformat(a.default_time), IST)
+    start = _session_start(env, j, inst, task, a)
+    if inst.session_at is None:  # default_time, or the next group session: keep it
         plan.session_at = start
         ctx["session_date"], ctx["session_time"] = f"{start:%d %b %Y}", f"{start:%H:%M}"
+    group = _in_session(env, task, a, j, start) if a.shared else [j]
+    ctx["joiners"] = names([x.name for x in group])
     r = text()
     attendees = []
     for role in a.attendees or _people_roles(task, a):
-        found = emails(env.s, j, role, env.today, env.settings)
-        if not found:
-            reasons.append(f"no one set up as {role}")
-        attendees += found
+        for member in group:
+            found = emails(env.s, member, role, env.today, env.settings)
+            if not found and f"no one set up as {role}" not in reasons:
+                reasons.append(f"no one set up as {role}")
+            attendees += found
+    attendees = sorted(dict.fromkeys(attendees))
     rc = Recipient(Channel.CALENDAR, Audience.STAFF, attendees[0] if attendees else "-")
+    key = None
+    if a.shared:  # one meeting; a new row only when the people in it change
+        key = f"grp|{task.code}|a{i}|{phase}|{_digest(attendees)}"
+    event_id = (
+        f"ob{task.code[4:]}s{int(start.timestamp()):x}"
+        if a.shared
+        else f"ob{inst.id:x}t{task.code[4:]}"
+    )
     payload = {
-        "event_id": f"ob{inst.id:x}t{task.code[4:]}",
+        "event_id": event_id,
         "summary": r.subject,
         "description": r.body,
         "start": start.isoformat(),
         "end": (start + timedelta(minutes=a.duration_minutes)).isoformat(),
-        "attendees": sorted(dict.fromkeys(attendees)),
+        "attendees": attendees,
         "task": task.code,
     }
-    plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now))
+    plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now, key=key))
 
 
 def _plan_chat_post(env: Env, j, inst, task: Task, i, a: Action, plan, reasons):

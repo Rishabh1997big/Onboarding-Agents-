@@ -60,8 +60,8 @@ class Settings:
     quiet_start: time = time(20, 0)
     quiet_end: time = time(9, 0)
     max_attempts: int = 5
-    # Fixed-time day-one steps skip quiet hours and the daily cap (HR to confirm:
-    # Open Questions #2 and #3). Off: the 8:00 welcome waits until 9:00.
+    # Fixed-time day-one steps (10:00 welcome ...) skip quiet hours and the daily
+    # cap. config/rules.yaml turns this on (HR, 2026-12-15); off is the safe default.
     fixed_time_exempt: bool = False
     # Day-based reminders (due today, 1 day late...) are queued from this time (IST).
     reminder_time: time = time(10, 0)

@@ -250,17 +250,17 @@ templates:
   ONB-041:
     subject: "Company vision session with Vidit"
     body: |
-      The company vision session with Vidit for new joiners, including {joiner}.
+      The company vision session with Vidit for our new joiners: {joiners}.
 
   ONB-042:
     subject: "Values and culture session with Shweta"
     body: |
-      The values and culture session with Shweta for {joiner}.
+      The values and culture session with Shweta for our new joiners: {joiners}.
 
   ONB-043:
     subject: "Data security session with Balram"
     body: |
-      The data security session with Balram for {joiner}.
+      The data security session with Balram for our new joiners: {joiners}.
 
   calendar_ask:
     subject: "Please pick a time: {task} for {joiner}"
@@ -269,6 +269,19 @@ templates:
       on the dashboard (or tell HR): {dashboard_url}
 
       The agent sends the calendar invite as soon as the time is set.
+
+  # A group session (calendar action with shared: true): one request to the host for
+  # every joiner still waiting for it, and one time for all of them.
+  calendar_ask_group:
+    subject: "Please pick a time: {task}"
+    body: |
+      These new joiners are waiting for "{task}":
+      {joiner_list}
+
+      Please choose one date and time for all of them and enter it on the dashboard
+      (or tell HR): {dashboard_url}
+
+      The agent sends one calendar invite to everyone as soon as the time is set.
 
   ONB-044:
     subject: "Data security training video"
@@ -348,7 +361,7 @@ templates:
   ONB-059:
     subject: "DevOps and Cloud session with Nitish"
     body: |
-      The monthly DevOps and Cloud session with Nitish. {joiner} joins this one.
+      The monthly DevOps and Cloud session with Nitish. New joiners in this one: {joiners}.
 
   ONB-061:
     subject: "How are your first 45 days going?"

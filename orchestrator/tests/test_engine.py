@@ -160,7 +160,6 @@ def test_overdue_rows_match_tracker(example):
 def test_health_labels(example):
     assert example["ONB-003"].health == Health.NO_FIXED_DATE
     assert example["ONB-008"].health == Health.NOT_APPLICABLE
-    assert example["ONB-063"].health == Health.TO_BE_CONFIRMED
     assert example["ONB-007"].health == Health.UPCOMING
 
 

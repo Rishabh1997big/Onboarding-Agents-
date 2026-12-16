@@ -18,14 +18,14 @@ def catalog() -> Catalog:
     return load_catalog()
 
 
-def test_all_67_codes_in_order(catalog):
-    assert [t.code for t in catalog.tasks] == [f"ONB-{n:03d}" for n in range(1, 68)]
+def test_all_62_codes_in_order(catalog):
+    assert [t.code for t in catalog.tasks] == [f"ONB-{n:03d}" for n in range(1, 63)]
 
 
-def test_62_named_tasks_and_5_placeholders(catalog):
+def test_no_placeholders(catalog):
+    # HR (2026-12-15): skip the 5 steps the PDF counts but never names.
     assert len(catalog.active) == 62
-    placeholders = [t.code for t in catalog.tasks if t.placeholder]
-    assert placeholders == ["ONB-063", "ONB-064", "ONB-065", "ONB-066", "ONB-067"]
+    assert not [t.code for t in catalog.tasks if t.placeholder]
 
 
 def test_stage_counts(catalog):
@@ -34,6 +34,7 @@ def test_stage_counts(catalog):
 
 def test_execution_counts_match_pdf_tables(catalog):
     # The PDF's summary says 29/10/26/2 (= 67); its own tables give these (= 62).
+    # HR said to skip the 5 unnamed steps, so these are final.
     assert Counter(t.execution for t in catalog.active) == {
         Execution.AGENT_DOES_IT: 31,
         Execution.AGENT_PREPARES: 9,
@@ -140,7 +141,7 @@ def test_timing_offsets(catalog, code, anchor, offset):
 
 def test_fixed_times(catalog):
     times = {t.code: t.timing.time for t in catalog.active if t.timing.time}
-    assert times == {"ONB-016": "08:00", "ONB-017": "09:30", "ONB-038": "16:00"}
+    assert times == {"ONB-016": "10:00", "ONB-017": "10:30", "ONB-038": "15:00"}
 
 
 def test_undated_tasks(catalog):
@@ -223,8 +224,10 @@ def test_standard_escalation_matches_rule_02(catalog):
     assert catalog.rules.serious_problem_to == ("shweta", "niranjan")
 
 
-def test_rule_04_stays_off_until_hr_answers(catalog):
-    assert catalog.rules.last_days_before_joining.enabled is False
+def test_rule_04_is_on_for_pre_joining_tasks(catalog):
+    # HR (2026-12-15): "twice as fast" is about the pre-joining checklist items.
+    rule = catalog.rules.last_days_before_joining
+    assert (rule.enabled, rule.days_before_doj, rule.stages) == (True, 3, (1, 2))
 
 
 def _rules(catalog, code):

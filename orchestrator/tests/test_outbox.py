@@ -61,13 +61,15 @@ def queue() -> StubTaskQueue:
 _n = 0
 
 
-def add(db, joiner=None, *, audience=Audience.JOINER, send_after=None, key=None) -> Outbox:
+def add(
+    db, joiner=None, *, audience=Audience.JOINER, send_after=None, key=None, channel=Channel.EMAIL
+) -> Outbox:
     global _n
     _n += 1
     row = outbox.enqueue(
         db,
         key=key or f"test|{_n}",
-        channel=Channel.EMAIL,
+        channel=channel,
         audience=audience,
         recipient=JOINER_EMAIL if audience == Audience.JOINER else "hr@bigsteptech.com",
         payload={"subject": "Hello", "body": "Welcome"},
@@ -247,6 +249,17 @@ def test_staff_messages_do_not_use_the_joiner_cap(db, joiner, sender, queue):
         run(db, add(db, joiner), sender=sender, queue=queue)
     staff = add(db, joiner, audience=Audience.STAFF)
     assert run(db, staff, sender=sender, queue=queue).outcome == "sent"
+
+
+def test_calendar_invites_do_not_use_the_joiner_cap(db, joiner, sender, queue):
+    # HR (2026-12-15): invites don't count toward the 3 a day, and are never held by it.
+    invite = add(db, joiner, channel=Channel.CALENDAR)
+    assert run(db, invite, sender=sender, queue=queue).outcome == "sent"
+    for _ in range(3):
+        assert run(db, add(db, joiner), sender=sender, queue=queue).outcome == "sent"
+    late_invite = add(db, joiner, channel=Channel.CALENDAR)
+    assert run(db, late_invite, sender=sender, queue=queue).outcome == "sent"
+    assert run(db, add(db, joiner), sender=sender, queue=queue).outcome == "deferred"
 
 
 def test_cap_counts_shadowed_in_shadow_mode_only(db, joiner, sender, queue):

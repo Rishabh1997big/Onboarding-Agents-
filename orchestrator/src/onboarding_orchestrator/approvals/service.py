@@ -4,6 +4,9 @@
 - hold:    nothing is sent; the task keeps waiting and can still be approved or rejected.
 - reject:  nothing is sent; the task goes back to in_progress for a person to do by hand.
 
+A group draft (one welcome post for everyone joining the same day) lists the other
+joiners' task instances in ``draft["group"]``: the decision applies to all of them.
+
 approve and reject are final: a second click is answered with the decision already made.
 In Chat only a person holding the approver role (e.g. pratishtha) may decide.
 """
@@ -123,6 +126,8 @@ def decide(
             inst.completed_by = who
     elif decision == "reject" and not flags:
         inst.status = TaskStatus.IN_PROGRESS
+    if decision in FINAL:
+        _apply_to_group(s, draft, inst)
     if flags and decision != "hold":
         _set_flags(s, j, flags, planner, who)
     audit(
@@ -144,6 +149,17 @@ def decide(
         else f"Rejected by {who}. Noted.",
     }
     return Decision(_past(decision), msgs[decision], a, ids)
+
+
+def _apply_to_group(s: Session, draft: dict, inst: TaskInstance) -> None:
+    """The other joiners in a group draft get the same result as `inst`."""
+    for oid in draft.get("group") or []:
+        other = s.get(TaskInstance, oid)
+        if other is None or other.id == inst.id or other.status == TaskStatus.COMPLETED:
+            continue
+        other.status = inst.status
+        other.completed_on, other.completed_at = inst.completed_on, inst.completed_at
+        other.completed_by = inst.completed_by
 
 
 def _to(draft: dict) -> list[dict]:

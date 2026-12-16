@@ -149,9 +149,13 @@ def test_every_action_text_exists_and_uses_known_values(db, planner, joiner, lin
     problems = []
     for task in planner.catalog.active:
         for a in task.actions:
-            if a.kind not in TEXT_KINDS:
+            if a.kind not in TEXT_KINDS and not a.notify:
                 continue
-            keys = [actions._template_key(replace_env(links), task, a)]
+            keys = [actions._template_key(replace_env(links), task, a)] if not a.notify else []
+            if a.notify:
+                keys.append(f"{task.code}.notify")
+            if a.kind == ActionKind.DRAFT and a.shared:
+                keys.append(f"{task.code}.group")
             if a.kind == ActionKind.CALENDAR and not a.default_time:
                 keys.append("calendar_ask_group" if a.shared else "calendar_ask")
             for key in keys:

@@ -144,4 +144,14 @@ def context(
         ctx["session_time"] = f"{local:%H:%M}"
     for k, v in (inst.data or {}).items():
         ctx.setdefault(k, v if not isinstance(v, datetime) else v.isoformat())
+    ctx["welcome_list"] = welcome_line(ctx)
     return ctx
+
+
+def welcome_line(ctx: dict[str, Any]) -> str | None:
+    """One joiner's line in a group welcome post; None while a detail is unknown."""
+    need = ("joiner", "designation", "department", "manager")
+    if any(ctx.get(k) in (None, "") for k in need):
+        return None
+    name, role, team, manager = (ctx[k] for k in need)
+    return f"   - {name}, {role} in {team}, with {manager}"

@@ -261,7 +261,7 @@ tasks:
   agent_action: "Prepare a draft team introduction post for Pratishtha to approve or edit."
   notes: "Must be approved before ONB-025 posts it on day one."
   actions:
-    - {kind: draft}
+    - {kind: draft, shared: true, note: "One post for everyone joining the same day (decided 2026-12-16)"}
 
 - code: ONB-014
   name: "Add the new joiner to the Resource Management sheet"
@@ -448,7 +448,7 @@ tasks:
   to: [chat_space_team_official]
   agent_action: "Publish the introduction post approved by Pratishtha."
   actions:
-    - {kind: chat_post, space: team_official, from_draft: ONB-013}
+    - {kind: chat_post, space: team_official, from_draft: ONB-013, shared: true, notify: [pratishtha], note: "Pratishtha adds the photo (a group photo for a group) as a reply"}
 
 - code: ONB-026
   name: "Add the new joiner to all company groups"

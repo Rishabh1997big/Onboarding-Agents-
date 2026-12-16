@@ -31,9 +31,9 @@ Rules:
   with ``after_minutes`` only if the answer is unchanged and the task still open.
   For a timed step the minutes count from the step's time (2 hours after the 10:30
   laptop check = 12:30), else from the answer.
-- A group session (calendar action with ``shared: true``, actions.py): staff get one
-  reminder per occasion for the whole group (the same session, or the same due date),
-  naming everyone in it; each joiner still gets their own.
+- A task done once for a group (a ``shared`` action: group sessions, the welcome post,
+  actions.py): staff get one reminder per occasion for the whole group (the same
+  session, or the same due date), naming everyone in it; each joiner gets their own.
 - RULE-04 ("last days before joining", HR 2026-12-15): in the last
   ``days_before_doj`` working days before joining, a pre-joining task's ``every_days``
   reminder comes twice as often (every 2 days -> daily; never less than daily),
@@ -288,7 +288,7 @@ def _queue(s, j: Joiner, inst: TaskInstance, task: Task, r: Reminder, today, now
         for rc in to:
             key = f"j{j.id}|{task.code}|{r.kind}|{r.ref}|{rc.address.lower()}"
             who = None
-            if task.shared_session is not None and rc.audience == Audience.STAFF:
+            if task.grouped and rc.audience == Audience.STAFF:
                 key = f"grp|{task.code}|{r.kind}|{r.ref}|{rc.address.lower()}"
                 who = names(_group_names(s, task, r))
             subject, body = message_text(task, j, r, rc.audience, who)

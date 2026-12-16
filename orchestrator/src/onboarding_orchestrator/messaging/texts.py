@@ -74,6 +74,18 @@ def render(template: dict[str, str], ctx: dict[str, Any]) -> Rendered:
     return Rendered(parts["subject"].format(**values), parts["body"].strip().format(**values), ())
 
 
+def names(people: list[str]) -> str:
+    """'Asha', 'Asha and Ravi', 'Asha, Ravi and Meena'."""
+    if len(people) < 2:
+        return "".join(people)
+    return f"{', '.join(people[:-1])} and {people[-1]}"
+
+
+def joiner_line(j: Joiner) -> str:
+    """One line of a group request: the joiner and their joining date."""
+    return f"   - {j.name} (joins {_day(j.doj)})"
+
+
 def _day(d: date | None) -> str | None:
     return f"{d:%d %b %Y}" if d else None
 
@@ -111,6 +123,9 @@ def context(
         "delivery_address": j.delivery_address,
         "birth_date": _day(j.birth_date),
         "task": task.name,
+        # a group session lists everyone in it (actions.py); for one joiner, just them
+        "joiners": j.name,
+        "joiner_list": joiner_line(j),
         "documents": "\n".join(f"   - {d}" for d in messages.documents) or None,
         "dashboard_url": settings.dashboard_url or None,
     }

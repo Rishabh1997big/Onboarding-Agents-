@@ -7,7 +7,7 @@ POST /jobs/sweep                  Cloud Scheduler, every few minutes: queues the
     reminders and alerts that are due now (messaging/reminders.py) and books the
     fixed-time steps.
 POST /tasks/run/{joiner_id}/{code}?at=<epoch>  Cloud Tasks, at a fixed-time step's
-    time (8:00 welcome ...; messaging/actions.py). 503 only if called early.
+    time (10:00 welcome ...; messaging/actions.py). 503 only if called early.
 """
 
 from __future__ import annotations

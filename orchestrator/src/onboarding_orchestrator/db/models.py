@@ -249,8 +249,8 @@ class Outbox(Base):
     audience: Mapped[Audience] = mapped_column(_enum(Audience, "outbox_audience"))
     recipient: Mapped[str] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
-    # A fixed-time day-one step (8:00 welcome ...). Skips quiet hours and the daily
-    # cap only while fixed_time_exempt is on (config/rules.yaml) (Open Questions #2 and #3).
+    # A fixed-time day-one step (10:00 welcome ...). Skips quiet hours and the daily
+    # cap only while fixed_time_exempt is on (config/rules.yaml).
     exempt: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     send_after: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[OutboxStatus] = mapped_column(

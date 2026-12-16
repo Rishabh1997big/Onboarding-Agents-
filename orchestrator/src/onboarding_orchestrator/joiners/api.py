@@ -182,12 +182,22 @@ def set_session(
     body: TaskSessionUpdate,
     s: Session = Depends(get_session),
     viewer: Viewer = Depends(require_hr),
+    planner: Planner = Depends(get_planner),
 ) -> dict[str, Any]:
+    """Set when the session starts. A group session (Vidit's vision session ...) gets
+    the same time for everyone in its group: `shared_with` lists them."""
     try:
-        inst = service.set_task_session(s, joiner_id, code, body.starts_at, viewer.actor)
+        r = service.set_task_session(
+            s, joiner_id, code, body.starts_at, viewer.actor, planner.catalog
+        )
     except (NotFound, Invalid) as e:
         raise _errors(e) from e
-    return {"joiner_id": joiner_id, "code": inst.task_code, "session_at": inst.session_at}
+    return {
+        "joiner_id": joiner_id,
+        "code": r.inst.task_code,
+        "session_at": r.inst.session_at,
+        "shared_with": r.shared_with,
+    }
 
 
 @router.post("/{joiner_id}/background-check")

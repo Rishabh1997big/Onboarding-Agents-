@@ -11,8 +11,8 @@ def test_healthz():
 
 def test_catalog_page_and_json():
     assert client.get("/").status_code == 200
-    assert len(client.get("/api/tasks").json()) == 67
-    assert client.get("/api/tasks/onb-017").json()["timing"]["time"] == "09:30"
+    assert len(client.get("/api/tasks").json()) == 62
+    assert client.get("/api/tasks/onb-017").json()["timing"]["time"] == "10:30"
     assert client.get("/api/tasks/ONB-999").status_code == 404
 
 

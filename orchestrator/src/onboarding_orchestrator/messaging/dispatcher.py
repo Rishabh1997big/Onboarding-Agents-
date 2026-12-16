@@ -8,11 +8,18 @@ Cloud Tasks calls ``POST /tasks/dispatch/{id}`` at the row's send time. Order:
 3. ONBOARDING_ENABLED off?       -> leave it pending; the sweep picks it up later.
 4. Joiner no longer active?      -> ``cancelled``.
 5. Called before send_after?     -> re-schedule for send_after.
+5b. Joining day, welcome not out? -> a message to the joiner waits until the
+                                    welcome (ONB-016) has gone, so it always comes
+                                    first (decided 2026-12-15). Timed rows (``exempt``)
+                                    don't wait; after LATE_LIMIT the welcome counts
+                                    as missed and nothing waits any more.
 6. To the joiner (RULE-01)?      -> quiet hours / daily cap: re-schedule for the
                                     next allowed time. A per-joiner lock makes the
                                     count safe when two rows go at once. Rows marked
-                                    ``exempt`` (fixed-time day-one steps) skip this
-                                    only while fixed_time_exempt is on.
+                                    ``exempt`` (fixed-time day-one steps, session
+                                    reminders) skip this only while fixed_time_exempt
+                                    is on. Calendar invites never count toward the cap
+                                    and are never held by it (HR, 2026-12-15).
 7. ONBOARDING_SEND_ENABLED off?  -> ``shadowed``: logged, not sent.
 8. Joiner not in the pilot?      -> ``skipped``.
 9. Mark ``sending`` and COMMIT, then send, then mark ``sent``.
@@ -33,11 +40,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..catalog import get_catalog
 from ..clients import Message, Sender, SendError, TaskQueue
 from ..db import (
     OUTBOX_DONE,
@@ -52,6 +60,7 @@ from ..db import (
 )
 from ..joiners.service import audit
 from ..settings import Settings
+from .actions import LATE_LIMIT
 from .outbox import enqueue, schedule
 from .policy import IST, Rules, check_joiner_message, day_window
 from .recipients import recipients
@@ -60,6 +69,8 @@ log = logging.getLogger(__name__)
 ACTOR = "dispatcher"
 ALERT_ROLE = "pratishtha"  # HR operations: hears about every message that failed
 ALERT_KIND = "send_failed"
+WELCOME = "ONB-016"  # on the joining day, the joiner's first message
+WELCOME_RECHECK = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -123,7 +134,26 @@ def dispatch(
         s.commit()
         return Result("early", detail=name)
 
-    if row.audience == Audience.JOINER and not (row.exempt and settings.fixed_time_exempt):
+    wait = _wait_for_welcome(s, row, joiner, now)
+    if wait is not None:
+        row.send_after = wait
+        schedule(queue, row)
+        audit(
+            s,
+            ACTOR,
+            "outbox",
+            row.id,
+            "deferred",
+            {"reason": "before_welcome", "until": wait.isoformat()},
+        )
+        s.commit()
+        return Result("deferred", detail="before_welcome")
+
+    if (
+        row.audience == Audience.JOINER
+        and row.channel != Channel.CALENDAR
+        and not (row.exempt and settings.fixed_time_exempt)
+    ):
         s.execute(select(func.pg_advisory_xact_lock(row.joiner_id)))
         shadow = not settings.send_enabled
         rules = Rules(settings.quiet_start, settings.quiet_end, settings.joiner_max_per_day)
@@ -294,6 +324,34 @@ def _remember_chat_user(s: Session, joiner_id: int | None, user_id: str) -> None
         j.chat_user_id = f"users/{user_id}"
 
 
+def _wait_for_welcome(s: Session, row: Outbox, joiner: Joiner | None, now: datetime):
+    """On the joining day, when a joiner message must wait for the welcome; else None."""
+    if joiner is None or row.audience != Audience.JOINER or row.exempt:
+        return None
+    prefix = f"j{joiner.id}|{WELCOME}|"
+    if row.idempotency_key.startswith(prefix) or now.astimezone(IST).date() != joiner.doj:
+        return None
+    try:
+        at = get_catalog().get(WELCOME).timing.time
+    except KeyError:
+        return None
+    if at is None:
+        return None
+    welcome_at = datetime.combine(joiner.doj, time.fromisoformat(at), IST)
+    if now >= welcome_at + LATE_LIMIT:
+        return None  # the welcome was missed: stop holding the rest
+    statuses = s.scalars(
+        select(Outbox.status).where(
+            Outbox.joiner_id == joiner.id,
+            Outbox.audience == Audience.JOINER,
+            Outbox.idempotency_key.startswith(prefix),
+        )
+    ).all()
+    if statuses and all(st in OUTBOX_DONE for st in statuses):
+        return None
+    return max(now, welcome_at) + WELCOME_RECHECK
+
+
 def _sent_today(s: Session, joiner_id: int, now: datetime, shadow: bool) -> int:
     start, end = day_window(now)
     counted = [OutboxStatus.SENT, OutboxStatus.SENDING]
@@ -306,6 +364,7 @@ def _sent_today(s: Session, joiner_id: int, now: datetime, shadow: bool) -> int:
             .where(
                 Outbox.joiner_id == joiner_id,
                 Outbox.audience == Audience.JOINER,
+                Outbox.channel != Channel.CALENDAR,  # invites don't count (HR, 2026-12-15)
                 Outbox.status.in_(counted),
                 Outbox.sent_at >= start,
                 Outbox.sent_at < end,

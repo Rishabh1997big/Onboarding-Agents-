@@ -1,6 +1,6 @@
 """Approvals: Chat card clicks through the 1:1 router, and the dashboard API.
 
-The ONB-038 checklist (16:00 on the joining day) is drafted for Pratishtha; she
+The ONB-038 checklist (15:00 on the joining day) is drafted for Pratishtha; she
 approves, holds or rejects it.
 """
 

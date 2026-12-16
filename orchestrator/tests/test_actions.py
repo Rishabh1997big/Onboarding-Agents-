@@ -153,7 +153,7 @@ def test_every_action_text_exists_and_uses_known_values(db, planner, joiner, lin
                 continue
             keys = [actions._template_key(replace_env(links), task, a)]
             if a.kind == ActionKind.CALENDAR and not a.default_time:
-                keys.append("calendar_ask")
+                keys.append("calendar_ask_group" if a.shared else "calendar_ask")
             for key in keys:
                 t = links.templates.get(key)
                 if not t or not t.get("subject") or not t.get("body"):

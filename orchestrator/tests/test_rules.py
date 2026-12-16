@@ -28,7 +28,7 @@ def test_repo_rules_load():
     assert r.messaging.quiet_hours.start == time(20, 0)
     assert r.messaging.quiet_hours.end == time(9, 0)
     assert r.messaging.reminder_time == time(10, 0)
-    assert r.messaging.fixed_time_exempt is False
+    assert r.messaging.fixed_time_exempt is True
     assert r.messaging.dispatch_max_attempts == 5
     assert r.schedule.reports.daily == "30 9 * * 1-5"
     assert r.schedule.reports.readiness == "0 17 * * 1-5"

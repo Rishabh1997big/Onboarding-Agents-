@@ -25,9 +25,19 @@ Rules:
   does those itself) nor for fixed-time steps (the step itself goes that day, see
   actions.py). The late steps still go.
 - Session reminders need the task's ``session_at`` (set when the invite is booked).
+  A task the agent finishes by sending the invite (ONB-041 ...) is done before its
+  session, so its session reminder still goes; other tasks' only while open.
 - An answer (``on_outcome``) alert goes even if the task is then marked done; one
   with ``after_minutes`` only if the answer is unchanged and the task still open.
-- RULE-04 ("last days before joining") is not applied while it is disabled.
+  For a timed step the minutes count from the step's time (2 hours after the 10:30
+  laptop check = 12:30), else from the answer.
+- A group session (calendar action with ``shared: true``, actions.py): staff get one
+  reminder per occasion for the whole group (the same session, or the same due date),
+  naming everyone in it; each joiner still gets their own.
+- RULE-04 ("last days before joining", HR 2026-12-15): in the last
+  ``days_before_doj`` working days before joining, a pre-joining task's ``every_days``
+  reminder comes twice as often (every 2 days -> daily; never less than daily),
+  still counted from the first message. Off while the rule is disabled.
 
 Safety net: a row still pending STALE_AFTER past its send time (its Cloud Task
 was lost) gets a fresh Cloud Task. Dispatching a row twice is harmless.
@@ -42,7 +52,16 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from ..catalog.schema import PERSON_ROLES, Execution, FollowUp, Rules, Severity, Task
+from ..catalog.schema import (
+    PERSON_ROLES,
+    ActionKind,
+    DoneWhen,
+    Execution,
+    FollowUp,
+    Rules,
+    Severity,
+    Task,
+)
 from ..clients import TaskQueue
 from ..db import Audience, Joiner, JoinerStatus, Outbox, TaskInstance
 from ..engine import TaskStatus, WorkCalendar
@@ -52,6 +71,7 @@ from .actions import sweep_actions
 from .outbox import dispatch_path, due_pending, enqueue, schedule, task_name
 from .policy import IST
 from .recipients import recipients
+from .texts import names
 
 ACTOR = "sweep"
 STALE_AFTER = timedelta(minutes=10)
@@ -116,20 +136,31 @@ def reminders_due(
         roles = f.to or task.to
         r = None
         if f.on_outcome is not None:
-            r = _on_outcome(f, view, now, is_open, kind, roles)
+            r = _on_outcome(f, task, view, now, is_open, kind, roles)
         elif f.minutes_before_session is not None:
             s = view.session_at
             if (
-                is_open
+                (is_open or _done_by_invite(task))
                 and s is not None
                 and s - timedelta(minutes=f.minutes_before_session) <= now < s
             ):
                 r = Reminder(kind, s.isoformat(), roles, f.severity, {"session_at": s})
-        elif is_open and day_open and _day_matches(f, today, due, doj, cal, _lead(task)):
+        elif (
+            is_open
+            and day_open
+            and _day_matches(
+                _faster(f, task, today, doj, rules, cal), today, due, doj, cal, _lead(task)
+            )
+        ):
             r = Reminder(kind, today.isoformat(), roles, f.severity, {"due_on": due})
         if r is not None:
             out.append(r)
     return out
+
+
+def _done_by_invite(task: Task) -> bool:
+    """Done once its calendar invite is sent: the session itself is still to come."""
+    return task.finish == DoneWhen.SENT and any(a.kind == ActionKind.CALENDAR for a in task.actions)
 
 
 def _step(name: str, due: date, roles: Iterable[str], task: Task, sev: Severity, late: int):
@@ -139,14 +170,31 @@ def _step(name: str, due: date, roles: Iterable[str], task: Task, sev: Severity,
     )
 
 
-def _on_outcome(f: FollowUp, v: TaskView, now: datetime, is_open: bool, kind, roles):
+def _on_outcome(f: FollowUp, task: Task, v: TaskView, now: datetime, is_open: bool, kind, roles):
     if v.outcome != f.on_outcome or v.outcome_at is None:
         return None
     if f.after_minutes is not None and (
-        not is_open or now < v.outcome_at + timedelta(minutes=f.after_minutes)
+        not is_open or now < _since(task, v) + timedelta(minutes=f.after_minutes)
     ):
         return None
     return Reminder(kind, v.outcome_at.isoformat(), roles, f.severity, {"outcome": v.outcome})
+
+
+def _faster(f: FollowUp, task: Task, today: date, doj: date, rules: Rules, cal) -> FollowUp:
+    """RULE-04: halve a pre-joining task's every_days in the last days before joining."""
+    if f.every_days is None or not rules.last_days_before_joining.applies(
+        task.stage, today, doj, cal
+    ):
+        return f
+    return f.model_copy(update={"every_days": max(1, f.every_days // 2)})
+
+
+def _since(task: Task, v: TaskView) -> datetime:
+    """Where after_minutes counts from: a timed step's own time (ONB-017's 10:30
+    laptop check, confirmed 2026-12-15), else the moment the answer came in."""
+    if task.timing.time and v.due_on is not None:
+        return datetime.combine(v.due_on, time.fromisoformat(task.timing.time), IST)
+    return v.outcome_at
 
 
 def _lead(task: Task) -> int:
@@ -238,10 +286,15 @@ def _queue(s, j: Joiner, inst: TaskInstance, task: Task, r: Reminder, today, now
             res.unresolved.append(f"j{j.id} {task.code} {role}")
             continue
         for rc in to:
-            subject, body = message_text(task, j, r, rc.audience)
+            key = f"j{j.id}|{task.code}|{r.kind}|{r.ref}|{rc.address.lower()}"
+            who = None
+            if task.shared_session is not None and rc.audience == Audience.STAFF:
+                key = f"grp|{task.code}|{r.kind}|{r.ref}|{rc.address.lower()}"
+                who = names(_group_names(s, task, r))
+            subject, body = message_text(task, j, r, rc.audience, who)
             row = enqueue(
                 s,
-                key=f"j{j.id}|{task.code}|{r.kind}|{r.ref}|{rc.address.lower()}",
+                key=key,
                 channel=rc.channel,
                 audience=rc.audience,
                 recipient=rc.address,
@@ -257,9 +310,34 @@ def _queue(s, j: Joiner, inst: TaskInstance, task: Task, r: Reminder, today, now
                 actor=ACTOR,
                 joiner_id=j.id,
                 task_instance_id=inst.id,
+                # Held to the next day by the cap, it would arrive after the session.
+                exempt=r.kind.endswith(":minutes_before_session"),
             )
             if row is not None:
                 res.queued.append(row.id)
+
+
+def _group_names(s: Session, task: Task, r: Reminder) -> list[str]:
+    """Who a staff reminder about a group session is for: everyone in that session,
+    or everyone whose step is open and due on the same day."""
+    q = (
+        select(Joiner.name)
+        .join(TaskInstance, TaskInstance.joiner_id == Joiner.id)
+        .where(
+            TaskInstance.task_code == task.code,
+            TaskInstance.applicable.is_(True),
+            Joiner.status == JoinerStatus.ACTIVE,
+        )
+        .order_by(Joiner.doj, Joiner.name, Joiner.id)
+    )
+    if "session_at" in r.detail:
+        q = q.where(TaskInstance.session_at == r.detail["session_at"])
+    else:
+        q = q.where(
+            TaskInstance.due_on == r.detail.get("due_on"),
+            TaskInstance.status != TaskStatus.COMPLETED,
+        )
+    return list(s.scalars(q))
 
 
 def schedule_queued(s: Session, queue: TaskQueue, ids: Iterable[int]) -> None:
@@ -318,9 +396,12 @@ def _view(inst: TaskInstance) -> TaskView:
 _PREFIX = {Severity.NORMAL: "Reminder", Severity.URGENT: "Urgent", Severity.SERIOUS: "Serious"}
 
 
-def message_text(task: Task, j: Joiner, r: Reminder, audience: Audience) -> tuple[str, str]:
+def message_text(
+    task: Task, j: Joiner, r: Reminder, audience: Audience, who: str | None = None
+) -> tuple[str, str]:
+    """`who`: the joiners a staff reminder is about (a group session), default j."""
     subject = f"{_PREFIX[r.severity]}: {task.name}"
-    whose = "" if audience == Audience.JOINER else f" for {j.name}"
+    whose = "" if audience == Audience.JOINER else f" for {who or j.name}"
     d = r.detail
     due = d.get("due_on")
     if r.kind == "escalation:on_due":

@@ -7,6 +7,7 @@ instead of silently at 9:30 AM on a joiner's first day.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from enum import StrEnum
 from typing import Self
 
@@ -315,6 +316,9 @@ class Action(_Strict):
     attendees: tuple[str, ...] = ()  # calendar; default: the task's `to`
     duration_minutes: int = Field(default=60, ge=5)
     default_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    # calendar: one group session for every joiner waiting for it (one request to the
+    # host, one time, one meeting with each joiner invited), not one per joiner
+    shared: bool = False
     basis: Basis = Basis.PDF
     note: str | None = None
 
@@ -351,6 +355,8 @@ class Action(_Strict):
                 raise ValueError("only is_senior can be set from an approval")
         if self.default_time is not None and k != ActionKind.CALENDAR:
             raise ValueError("default_time only goes with calendar")
+        if self.shared and k != ActionKind.CALENDAR:
+            raise ValueError("shared only goes with calendar")
         return self
 
 
@@ -363,11 +369,27 @@ class Ladder(_Strict):
 
 
 class LastDaysRule(_Strict):
-    """RULE-04: 'everything moves twice as fast' before joining (Open Questions #9)."""
+    """RULE-04: in the last days before joining, pre-joining items move twice as fast.
+
+    HR (2026-12-15): it is about the pre-joining checklist, i.e. the tasks of
+    ``stages``. Their repeating reminders (``every_days``) come twice as often.
+    ``days_before_doj`` counts working days, so a Monday joiner's window is
+    Wednesday to Friday, not a weekend (decided 2026-12-15).
+    """
 
     enabled: bool
     days_before_doj: int = Field(ge=1)
+    stages: tuple[int, ...] = (1, 2)
     note: str
+
+    def applies(self, task_stage: int, today: date, doj: date, cal) -> bool:
+        """Is ``today`` one of the last ``days_before_doj`` working days before ``doj``?"""
+        if not self.enabled or task_stage not in self.stages or today >= doj:
+            return False
+        start = doj
+        for _ in range(self.days_before_doj):
+            start = cal.on_or_before(start - timedelta(days=1))
+        return today >= start
 
 
 class Rules(_Strict):
@@ -430,6 +452,11 @@ class Task(_Strict):
             ActionKind.DRAFT: DoneWhen.SIGNED if self.actions[0].sign else DoneWhen.APPROVED,
             ActionKind.COLLECT: DoneWhen.FIELDS,
         }.get(self.actions[0].kind, DoneWhen.SENT)
+
+    @property
+    def shared_session(self) -> Action | None:
+        """Its calendar action, when that is one group session for many joiners."""
+        return next((a for a in self.actions if a.kind == ActionKind.CALENDAR and a.shared), None)
 
     @property
     def finishing_outcomes(self) -> tuple[str, ...]:

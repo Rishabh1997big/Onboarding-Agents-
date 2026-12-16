@@ -20,18 +20,25 @@ escalation:
 serious_problem_to: [shweta, niranjan]
 
 # RULE-04: "In the last three days before joining, everything moves twice as fast."
+# HR (2026-12-15): this is about the pre-joining checklist items, i.e. the tasks
+# of stages 1 and 2. In the last 3 WORKING days before joining (a Monday joiner:
+# Wednesday to Friday), their repeating reminders (every_days) come twice as
+# often: every 2 days becomes daily; never more than once a day.
 last_days_before_joining:
-  enabled: false
+  enabled: true
   days_before_doj: 3
-  note: "Off until HR says what 'twice as fast' means (Open Questions #9)."
+  stages: [1, 2]
+  note: "Pre-joining checklist items (HR, 2026-12-15)."
 
 # RULE-01: messages to a new joiner.
 messaging:
   joiner_max_per_day: 3
   quiet_hours: {start: "20:00", end: "09:00"}   # nothing to the joiner in between
-  # Fixed-time day-one steps (8:00 welcome ...) skip quiet hours and the cap.
-  # Off: the 8:00 welcome waits until 9:00 (Open Questions #2 and #3).
-  fixed_time_exempt: false
+  # Fixed-time day-one steps (10:00 welcome, 10:30 laptop check, 3:00 PM
+  # checklist; HR, 2026-12-15) go at their set time: the daily cap never pushes
+  # them to the next day. They still count toward it. Their times are outside
+  # quiet hours anyway.
+  fixed_time_exempt: true
   reminder_time: "10:00"        # day-based reminders are queued from this time
   dispatch_max_attempts: 5      # then the outbox row is failed
 

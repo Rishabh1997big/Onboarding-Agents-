@@ -136,6 +136,36 @@ td b{font-weight:600}
   background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);
   padding:9px 12px;min-height:42px;min-width:150px}
 .field input:focus,.field select:focus{border-color:var(--blue-hi);outline:none}
+.field textarea{font:500 15px "DM Sans",system-ui,sans-serif;color:var(--text);background:var(--bg);
+  border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 12px;min-height:90px;
+  min-width:320px;resize:vertical}
+.field textarea:focus{border-color:var(--blue-hi);outline:none}
+.field.check{flex-direction:row;align-items:center;gap:8px;min-height:42px}
+.field.check input{min-width:0;min-height:0;width:18px;height:18px}
+.form .full{flex-basis:100%}
+.btn:disabled{opacity:.55;cursor:wait}
+.btn.sm{padding:7px 12px;font-size:13px}
+.btn.green{background:var(--green);color:#06210f} .btn.green:hover{filter:brightness(1.1)}
+.btn.red{background:transparent;color:var(--red);border:1px solid var(--red)}
+.btn.red:hover{background:var(--red-tint)}
+.row-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row-acts input,.row-acts select{font:500 13px "DM Sans",system-ui,sans-serif;color:var(--text);
+  background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:6px 8px}
+
+/* joiner pages */
+.bar{height:8px;border-radius:999px;background:var(--card-2);overflow:hidden;min-width:120px}
+.bar i{display:block;height:100%;background:var(--green);border-radius:999px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px 24px;margin:0}
+.facts dt{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.facts dd{margin:4px 0 0;color:var(--text);font-weight:500;overflow-wrap:anywhere}
+.draft{white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);
+  padding:14px 16px;margin:12px 0;font-size:14px;color:var(--text-2)}
+.stack{display:flex;flex-direction:column;gap:20px}
+.head-row{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.head-row .grow{flex:1;min-width:240px}
+.flash{border-radius:var(--radius-sm);padding:12px 16px;margin:0 0 20px;font-weight:500}
+.flash.ok{background:var(--green-tint);color:var(--green)}
+.flash.bad{background:var(--red-tint);color:var(--red)}
 
 @media (max-width:900px){
   body{display:block} .side{width:auto;height:auto;position:static}
@@ -161,6 +191,9 @@ _ICONS = {
     "theme": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4'
     'M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    "check": '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "back": '<path d="M19 12H5M11 18l-6-6 6-6"/>',
 }
 
 
@@ -168,11 +201,51 @@ def icon(name: str) -> str:
     return f'<svg class="i" viewBox="0 0 24 24" aria-hidden="true">{_ICONS[name]}</svg>'
 
 
+# Buttons and forms on the joiner pages call the JSON API (the same routes, checks and
+# audit log as everything else) and reload. Values come from data-* attributes, never
+# from text put into the script. A cross-site page cannot send these JSON requests.
+ACTIONS_JS = """<script>
+function showMsg(t,ok){var m=document.getElementById('msg');if(!m){alert(t);return;}
+m.textContent=t;m.className='flash '+(ok?'ok':'bad');m.hidden=false;scrollTo({top:0,behavior:'smooth'});}
+async function callApi(method,url,body){
+ var r=await fetch(url,{method:method,credentials:'same-origin',headers:{'Content-Type':'application/json'},
+  body:body===undefined?undefined:JSON.stringify(body)});
+ var d=null;try{d=await r.json();}catch(e){}
+ if(!r.ok){var t=d&&d.detail;if(Array.isArray(t))t=t.map(function(x){return (x.loc||[]).slice(-1)[0]+': '+x.msg;}).join('; ');
+  throw new Error(t||('Error '+r.status));}
+ return d;}
+function done(text,to){sessionStorage.setItem('flash',text||'Saved');if(to)location.href=to;else location.reload();}
+document.addEventListener('click',async function(ev){
+ var b=ev.target.closest('[data-call]');if(!b||b.tagName==='FORM')return;ev.preventDefault();
+ if(b.dataset.confirm&&!confirm(b.dataset.confirm))return;
+ var body=b.dataset.body?JSON.parse(b.dataset.body):undefined;
+ if(b.dataset.from){var v=document.getElementById(b.dataset.from).value;
+  if(b.dataset.kind==='datetime')v=v?v+':00+05:30':null;body={};body[b.dataset.key]=v;}
+ b.disabled=true;
+ try{await callApi(b.dataset.method||'POST',b.dataset.call,body);done(b.dataset.done);}
+ catch(e){showMsg(e.message,false);b.disabled=false;}});
+document.addEventListener('submit',async function(ev){
+ var f=ev.target;if(!f.dataset.call)return;ev.preventDefault();var body={};
+ for(var i=0;i<f.elements.length;i++){var el=f.elements[i];if(!el.name)continue;
+  if(el.type==='checkbox'){body[el.name]=el.checked;continue;}
+  if(el.value==='')continue;var v=el.value;
+  if(el.dataset.type==='bool')v=v==='true';else if(el.dataset.type==='int')v=parseInt(v,10);
+  body[el.name]=v;}
+ var btn=f.querySelector('button[type=submit]');btn.disabled=true;
+ try{var d=await callApi(f.dataset.method||'POST',f.dataset.call,body);
+  var to=f.dataset.next;if(to&&d&&d.joiner)to=to.replace('{id}',d.joiner.id);done(f.dataset.done,to);}
+ catch(e){showMsg(e.message,false);btn.disabled=false;}});
+addEventListener('DOMContentLoaded',function(){var t=sessionStorage.getItem('flash');
+ if(t){sessionStorage.removeItem('flash');showMsg(t,true);}});
+</script>"""
+
 # (group, [(key, label, href, icon, tag)])
 NAV = [
     (
         "Onboarding",
         [
+            ("joiners", "Joiners", "/joiners", "users", ""),
+            ("approvals", "Approvals", "/approvals", "check", ""),
             ("preview", "Schedule Preview", "/preview", "calendar", ""),
             ("catalog", "Task Catalog", "/", "list", ""),
         ],
@@ -215,6 +288,8 @@ def layout(
     subtitle: str = "",
     actions: str = "",
     band: bool = False,
+    who: str = "Local · no sign-in yet",
+    scripts: str = "",
 ) -> str:
     """A full page: sidebar + title row + body. `body` and `actions` are trusted HTML."""
     nav = []
@@ -234,6 +309,6 @@ def layout(
 <aside class="side"><div class="brand"><b>bigstep</b><small>ONBOARDING</small></div>
 <nav class="nav" aria-label="Main">{"".join(nav)}</nav>
 <div class="side-foot"><button class="item" onclick="toggleTheme()">{icon("theme")}<span class="to-light">Light Mode</span><span class="to-dark">Dark Mode</span></button>
-<div class="who">Local · no sign-in yet</div></div></aside>
+<div class="who">{escape(who)}</div></div></aside>
 <div class="main"><header class="top{" band" if band else ""}"><div><h1>{escape(title)}</h1>{sub}</div>{act}</header>
-<main class="body">{body}</main></div></body></html>"""
+<main class="body">{body}</main></div>{scripts}</body></html>"""

@@ -16,6 +16,9 @@ uv run uvicorn onboarding_orchestrator.main:app --reload --port 8080
 Then open:
 
 - http://127.0.0.1:8080/ for the task catalog
+- http://127.0.0.1:8080/joiners for the joiners (add one, open one: its tasks, Mark done,
+  answers, session times, the background-check report)
+- http://127.0.0.1:8080/approvals for drafts waiting for a yes (Approve / Hold / Reject)
 - http://127.0.0.1:8080/preview for a schedule preview of any joiner profile
 - http://127.0.0.1:8080/docs for the API, including `/api/joiners`
 

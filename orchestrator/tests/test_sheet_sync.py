@@ -63,6 +63,7 @@ def test_new_rows_become_joiners(db, planner):
     assert asha.work_mode == WorkMode.WFO and asha.is_fresher and not asha.is_vts
     assert asha.designation == "SE"
     assert asha.offer_accepted_on == TODAY  # no offer column: the import date
+    assert asha.tracked_from == TODAY  # the agent takes them on the day they are imported
     assert ravi.doj == date(2027, 1, 11)  # dd/mm/yyyy
     assert ravi.work_mode == WorkMode.WFH and ravi.is_vts
     assert asha.tasks, "tasks are planned like a joiner added on the dashboard"

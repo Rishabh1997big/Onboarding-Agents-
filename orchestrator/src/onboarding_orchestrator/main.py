@@ -1,6 +1,7 @@
 """onboarding-orchestrator FastAPI app.
 
-Serves the task catalog (`/`, `/api/tasks`), the schedule preview (`/preview`),
+Serves the task catalog (`/`, `/api/tasks`), the schedule preview (`/preview`), the HR
+pages (`/joiners`, `/joiners/{id}`, `/approvals`: pages.py),
 the dashboard APIs (signed-in staff only, security/dashboard.py), the routes
 Cloud Tasks / Scheduler / the Chat router call (OIDC), and `/healthz` (open).
 """
@@ -22,6 +23,7 @@ from .joiners.sheet_sync import router as sheet_sync_router
 from .messaging.api import router as tasks_router
 from .messaging.peer import router as peer_router
 from .messaging.replies import router as events_router
+from .pages import router as pages_router
 from .people.api import router as people_router
 from .preview import router as preview_router
 from .reports.api import router as reports_router
@@ -39,6 +41,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="onboarding-orchestrator", version="0.1.0", lifespan=lifespan)
 STAFF = [Depends(get_viewer)]
 app.include_router(preview_router, dependencies=STAFF)
+app.include_router(pages_router, dependencies=STAFF)
 app.include_router(joiners_router)
 app.include_router(people_router)
 app.include_router(approvals_router)
@@ -136,7 +139,7 @@ def catalog_page() -> str:
     active = cat.active
     by_stage = Counter(t.stage for t in cat.tasks)
     by_exec = Counter(t.execution for t in active)
-    order = (1, 2, 3, 4, 0)
+    order = [s for s in (1, 2, 3, 4, 0) if by_stage[s]]  # no empty "Unitemized" tab
     tabs = "".join(
         f'<a href="#s{s}">{escape(STAGES[s].split(" - ")[0])}'
         f'<span class="count">{by_stage[s]}</span></a>'

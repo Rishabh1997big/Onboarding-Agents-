@@ -11,6 +11,9 @@ For every open, applicable task with actions, each action is evaluated:
 - due         ready: the sweep (or Cloud Tasks, for timed steps) runs it now
 - missed      a timed step (10:00 welcome ...) more than LATE_LIMIT late: not sent
 - skipped     not needed: its skip_if_done task is done
+- earlier     due before the agent took the joiner on (a joiner added late,
+              ``tracked_from``): left to HR, never run. Tasks that depend on it do not
+              wait for it, and it is not in anyone's group session or welcome post.
 
 Running an action writes outbox rows (messages and Google writes alike), so every
 send is once-only, shadow-mode aware and retried by the dispatcher. A draft becomes
@@ -22,6 +25,11 @@ waiting, one time set on the dashboard is used for all of them (joiners/service.
 and there is one meeting: each joiner's invite row carries the whole group as
 attendees, keyed by that list, so ten joiners make one calendar write, not ten. A
 joiner who comes later joins the next session already booked, without a new request.
+
+A shared draft (ONB-013, the welcome post) is one draft and one approval for everyone
+joining the same day whose draft is due: the group text when there are two or more,
+the usual text for one. A shared chat_post posts each approved draft once, so a
+group gets one post; `notify` then tells Pratishtha to add the photo in its thread.
 
 When the task is done depends on `done_when` (Task.finish): sent, an answer, Done
 pressed, fields filled in, approved or signed.
@@ -52,12 +60,12 @@ from ..db import (
     TaskInstance,
 )
 from ..engine import TaskStatus, WorkMode
-from ..joiners.service import Planner, audit
+from ..joiners.service import Planner, audit, before_agent
 from ..settings import Settings
 from .outbox import enqueue
 from .policy import IST
 from .recipients import Recipient, emails, recipients
-from .texts import Messages, context, get_messages, joiner_line, names, render
+from .texts import Messages, context, get_messages, joiner_line, names, render, welcome_line
 
 ACTOR = "agent"
 JOB = "action"
@@ -110,6 +118,7 @@ class Plan:
     draft: dict[str, Any] | None = None  # create an approval with this draft
     reviews: list[tuple[Recipient, dict[str, Any]]] = field(default_factory=list)
     session_at: datetime | None = None  # set this session time first (default_time)
+    group: list[tuple[Joiner, TaskInstance]] = field(default_factory=list)  # shared draft
 
 
 @dataclass
@@ -117,7 +126,7 @@ class ActionState:
     code: str
     index: int
     kind: str
-    state: str  # done | ran | scheduled | waiting | due | missed
+    state: str  # done | ran | scheduled | waiting | due | missed | skipped | earlier
     at: datetime | None = None
     reasons: list[str] = field(default_factory=list)
     phase: str = "run"
@@ -159,12 +168,11 @@ def evaluate(env: Env, j: Joiner, inst: TaskInstance, task: Task) -> list[Action
         return []
     if inst.status == TaskStatus.COMPLETED:
         return [ActionState(task.code, i, a.kind.value, "done") for i, a in enumerate(task.actions)]
-    tasks = {t.task_code: t for t in j.tasks}
-    deps = [
-        d
-        for d in task.depends_on
-        if d in tasks and tasks[d].applicable and tasks[d].status != TaskStatus.COMPLETED
-    ]
+    if before_agent(j, inst):
+        return [
+            ActionState(task.code, i, a.kind.value, "earlier") for i, a in enumerate(task.actions)
+        ]
+    deps = open_deps(j, task.depends_on)
     out = []
     draft_open = False
     for i, a in enumerate(task.actions):
@@ -173,6 +181,20 @@ def evaluate(env: Env, j: Joiner, inst: TaskInstance, task: Task) -> list[Action
         if a.kind == ActionKind.DRAFT and _approved(env.s, inst) is None:
             draft_open = True
     return out
+
+
+def open_deps(j: Joiner, codes) -> list[str]:
+    """The tasks among `codes` the joiner still has to finish first. One due before the
+    agent took the joiner on is HR's to settle and holds nothing up."""
+    tasks = {t.task_code: t for t in j.tasks}
+    return [
+        d
+        for d in codes
+        if d in tasks
+        and tasks[d].applicable
+        and tasks[d].status != TaskStatus.COMPLETED
+        and not before_agent(j, tasks[d])
+    ]
 
 
 def _evaluate_one(env: Env, j, inst, task: Task, i: int, a: Action, deps, draft_open):
@@ -234,7 +256,8 @@ def _session_start(env: Env, j, inst, task: Task, a: Action) -> datetime | None:
 
 
 def _group_rows(env: Env, code: str) -> list[tuple[TaskInstance, Joiner]]:
-    """Every active joiner's applicable instance of the task, in joining order."""
+    """Every active joiner's applicable instance of the task, in joining order (not
+    those due before the agent took the joiner on: HR settles them)."""
     q = (
         select(TaskInstance, Joiner)
         .join(Joiner, TaskInstance.joiner_id == Joiner.id)
@@ -245,7 +268,7 @@ def _group_rows(env: Env, code: str) -> list[tuple[TaskInstance, Joiner]]:
         )
         .order_by(Joiner.doj, Joiner.name, Joiner.id)
     )
-    return [(i, jj) for i, jj in env.s.execute(q)]
+    return [(i, jj) for i, jj in env.s.execute(q) if not before_agent(jj, i)]
 
 
 def _time_come(env: Env, task: Task, a: Action, inst: TaskInstance, jj: Joiner) -> bool:
@@ -387,7 +410,12 @@ def _plan(env: Env, j: Joiner, inst, task: Task, i: int, a: Action, phase: str):
                 payload["cards"] = card
             plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now, exempt))
     elif kind == ActionKind.DRAFT:
-        r = text()
+        group = _same_day(env, task, a, i, j, inst) if a.shared else []
+        if len(group) > 1:
+            ctx["welcome_list"] = "\n".join(line for _, _, line in group)
+            r = text(f"{task.code}.group")
+        else:
+            r = text()
         to = _resolve(
             env, j, [x for x in _people_roles(task, a) if x not in task.approver], reasons
         )
@@ -410,11 +438,15 @@ def _plan(env: Env, j: Joiner, inst, task: Task, i: int, a: Action, phase: str):
             "on_approve_set": dict(a.on_approve_set),
             "on_reject_set": dict(a.on_reject_set),
         }
+        if len(group) > 1:
+            plan.draft["group"] = [x_inst.id for _, x_inst, _ in group]
+            plan.draft["for"] = names([x.name for x, _, _ in group])
+            plan.group = [(x, x_inst) for x, x_inst, _ in group if x.id != j.id]
         plan.reviews = [(rc, {}) for _, rc in reviewers]
     elif kind == ActionKind.CALENDAR:
         _plan_calendar(env, j, inst, task, i, a, phase, ctx, plan, reasons, text)
     elif kind == ActionKind.CHAT_POST:
-        _plan_chat_post(env, j, inst, task, i, a, plan, reasons)
+        _plan_chat_post(env, j, inst, task, i, a, plan, reasons, ctx, text)
     elif kind == ActionKind.CHAT_SPACES:
         _plan_chat_spaces(env, j, inst, task, i, a, plan, reasons)
     elif kind == ActionKind.CHAT_SPACE:
@@ -571,18 +603,73 @@ def _plan_calendar(env: Env, j, inst, task: Task, i, a: Action, phase, ctx, plan
     plan.rows.append(_row(j, inst, task, i, phase, rc, payload, env.now, key=key))
 
 
-def _plan_chat_post(env: Env, j, inst, task: Task, i, a: Action, plan, reasons):
+def _plan_chat_post(env: Env, j, inst, task: Task, i, a: Action, plan, reasons, ctx, text):
     space = env.settings.space(a.space)
     if not space:
         reasons.append(f"missing CHAT_SPACE_{a.space.upper()}")
     source = next((t for t in j.tasks if t.task_code == a.from_draft), None)
-    approved = _approved(env.s, source) if source is not None else None
+    approved = _approval_for(env.s, source) if source is not None else None
     if approved is None:
         reasons.append(f"waiting for the {a.from_draft} draft to be approved")
-    if space and approved is not None:
-        rc = Recipient(Channel.CHAT, Audience.STAFF, space)
-        payload = {"subject": "", "body": approved.draft["body"], "task": task.code}
-        plan.rows.append(_row(j, inst, task, i, "post", rc, payload, env.now))
+    if not (space and approved is not None):
+        return
+    once = f"grp|{task.code}|a{i}|{{}}|approval{approved.id}" if a.shared else None
+    rc = Recipient(Channel.CHAT, Audience.STAFF, space)
+    payload = {"subject": "", "body": approved.draft["body"], "task": task.code}
+    key = once.format("post") if once else None
+    plan.rows.append(_row(j, inst, task, i, "post", rc, payload, env.now, key=key))
+    if a.notify:  # e.g. Pratishtha: add the photo in the post's thread
+        ctx["joiners"] = approved.draft.get("for") or j.name
+        r = text(f"{task.code}.notify")
+        for _, who in _resolve(env, j, a.notify, reasons):
+            note = {"subject": r.subject, "body": r.body, "task": task.code, "kind": "notify"}
+            key = (
+                f"{once.format('notify')}|{who.address.lower()}"
+                if once
+                else f"j{j.id}|{task.code}|a{i}|notify|{who.address.lower()}"
+            )
+            plan.rows.append(_row(j, inst, task, i, "notify", who, note, env.now, key=key))
+
+
+def _approval_for(s: Session, inst: TaskInstance) -> Approval | None:
+    """The approved draft for this instance: its own, or a group draft it is part of."""
+    own = _approved(s, inst)
+    if own is not None:
+        return own
+    return s.scalar(
+        select(Approval)
+        .where(Approval.decision == "approve", Approval.draft.contains({"group": [inst.id]}))
+        .order_by(Approval.id.desc())
+    )
+
+
+def _same_day(env: Env, task: Task, a: Action, i: int, j: Joiner, inst: TaskInstance):
+    """A shared draft's group: j, plus everyone joining the same day whose draft is
+    due and not made yet, whose depends_on tasks are done and whose details are all
+    known. (joiner, instance, welcome line); j's line may be None (then j alone)."""
+    claimed = set(
+        env.s.scalars(
+            select(JobRun.period_key).where(JobRun.period_key.like(f"act|j%|{task.code}|{i}|run"))
+        )
+    )
+    out = []
+    for x_inst, x in _group_rows(env, task.code):
+        if x.doj != j.doj:
+            continue
+        if x.id != j.id and (
+            x_inst.status in (TaskStatus.COMPLETED, TaskStatus.WAITING_FOR_APPROVAL)
+            or f"act|j{x.id}|{task.code}|{i}|run" in claimed
+            or open_deps(x, task.depends_on)
+            or not _time_come(env, task, a, x_inst, x)
+        ):
+            continue
+        line = welcome_line(context(env.s, x, task, x_inst, env.settings, env.messages))
+        if line is None and x.id != j.id:
+            continue
+        out.append((x, x_inst, line))
+    if any(line is None for _, _, line in out):
+        return []  # j's own details are missing: the usual text says which
+    return out
 
 
 def _plan_chat_spaces(env: Env, j: Joiner, inst, task: Task, i, a: Action, plan, reasons):
@@ -670,8 +757,22 @@ def perform(env: Env, j: Joiner, inst: TaskInstance, task: Task, st: ActionState
     if plan.session_at is not None:
         inst.session_at = plan.session_at
     if plan.draft is not None:
-        _improve_draft(env, j, task, plan)
+        if not plan.group:  # a group's list of names and teams goes as it is
+            _improve_draft(env, j, task, plan)
+        else:
+            plan.draft["written_by"] = "template"
         ids += _create_approval(env, j, inst, task, plan)
+        for x, x_inst in plan.group:  # the others wait for the same approval
+            _claim(env.s, x, st, "ran")
+            x_inst.status = TaskStatus.WAITING_FOR_APPROVAL
+            audit(
+                env.s,
+                ACTOR,
+                "task_instance",
+                x_inst.id,
+                "in_group_draft",
+                {"code": task.code, "with": inst.id},
+            )
     for row in plan.rows:
         new = enqueue(env.s, actor=ACTOR, **row)
         if new is not None:
@@ -732,11 +833,12 @@ def _create_approval(env: Env, j: Joiner, inst, task: Task, plan: Plan) -> list[
     env.s.add(approval)
     env.s.flush()
     who = " or ".join(r.replace("_", " ").title() for r in roles)
+    about = plan.draft.get("for") or j.name
     card = (
         cards.review_card(
             approval.id,
             title=task.name,
-            joiner=j.name,
+            joiner=about,
             subject=plan.draft["subject"],
             body=plan.draft["body"],
             router_url=env.settings.chat_router_url,
@@ -748,9 +850,9 @@ def _create_approval(env: Env, j: Joiner, inst, task: Task, plan: Plan) -> list[
     ids = []
     for rc, _ in plan.reviews:
         payload = {
-            "subject": f"Please review: {task.name} for {j.name}",
+            "subject": f"Please review: {task.name} for {about}",
             "body": (
-                f"The agent has drafted '{task.name}' for {j.name}. {who} can approve it, "
+                f"The agent has drafted '{task.name}' for {about}. {who} can approve it, "
                 f"in Chat (HR Assistant) or on the dashboard (approval {approval.id}).\n\n"
                 f"--- Draft ---\n{plan.draft['subject']}\n\n{plan.draft['body']}"
             ),

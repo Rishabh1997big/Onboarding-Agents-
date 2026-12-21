@@ -118,6 +118,24 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 **A. New joiner:** HR adds the joiner on the dashboard, or the recruiter's row in the master sheet is picked up by `/jobs/sync-joiners`. The orchestrator
 creates the task instances and due dates and writes an audit event. Nothing is sent yet.
 
+*A joiner added late* (after some steps were already due: existing joiners at rollout, or a row
+added to the master sheet late). `joiners.tracked_from` is the day the agent took the joiner on.
+The API and the sheet sync set it to the day the joiner is added; HR can set an earlier day.
+A step due before it is HR's to settle (`before_agent` in `joiners/service.py`):
+- no ladder and no day-based follow-ups for it (flow B), and no agent action (flow H: state
+  `earlier`, "Left to HR" on the joiner page). Answer alerts and session reminders still go.
+- the steps that depend on it do not wait for it, and it is left out of group sessions and the
+  group welcome post.
+- Pratishtha gets **one** list of these steps that are still open (key
+  `j<id>|catch_up|<tracked_from>|<email>`), instead of one late reminder per step.
+- The joiner page shows an "Added late" card. Its "Let the agent do them too" button sets
+  `tracked_from` to null, and the agent then covers the whole plan, late reminders included.
+
+Found in the local shadow run on 2026-12-17: before this rule, 3 test joiners added late made
+225 messages in one sweep (83 to Pratishtha, 69 to Shweta), and a joiner a month into the job got
+the pre-joining reminders. With it: 47 messages (11 to Pratishtha, 2 to Shweta), and nothing old to
+the joiner.
+
 **B. Sweep (Cloud Scheduler → `/jobs/sweep`, `messaging/reminders.py`):** for each active joiner and
 each open, applicable task, work out what is due *now* from `escalation` in `config/rules.yaml` (RULE-02: owner on the
 due date, + Pratishtha at 1 working day late, Pratishtha + Shweta at 2+) and the task's `follow_up`
@@ -135,7 +153,7 @@ named after the row and time, so a second enqueue is rejected too.
 - Reminders before a booked session are `exempt` (see C): held by the cap, they would arrive after it.
   A task the agent finishes by sending the invite (ONB-041, 042, 043, 059) still gets its session
   reminder after it is done; other tasks only while open.
-- Group sessions (see H): staff get **one** reminder per occasion for the whole group (same
+- Group sessions and the group welcome post (see H): staff get **one** reminder per occasion for the whole group (same
   session time, or same due date), naming everyone in it, key `grp|<code>|<rule>|<occasion>|<email>`.
 - An answer alert with `after_minutes` on a timed step counts from the step's time: the laptop
   alert goes 2 hours after the 10:30 check, at 12:30 (confirmed 2026-12-15).
@@ -234,7 +252,18 @@ task the agent does has a list of actions. Kinds: `message`, `question` (answer 
      meeting is updated with them added), without a new request to the host.
    - ONB-059 has a known time (the 28th, 16:00): everyone due that day is in one meeting.
    - Whether Shweta's and Balram's sessions are group sessions is assumed; HR to confirm.
-6. Writes (`clients/workspace.py`) are all safe to repeat: Calendar events have our own id (409 →
+6. **Group welcome post** (decided 2026-12-16). ONB-013's `draft` and ONB-025's `chat_post` are
+   `shared`:
+   - One joiner on a day: their own draft (`ONB-013`), approval and post, as before.
+   - Two or more joining the same day: **one** draft (`ONB-013.group`, one line per joiner:
+     name, role, team, manager), **one** approval for all of them (`draft.group` lists their
+     task instances; approve or reject applies to all), and **one** post on the joining day
+     (key `grp|ONB-025|a0|post|approval<id>`).
+   - A joiner whose details are not filled in yet (ONB-005 open) is left out and gets their own
+     draft later.
+   - After the post, Pratishtha is told once (`notify`, `ONB-025.notify`) to add the photo as a
+     reply: one group photo for a group. The agent does not post photos itself.
+7. Writes (`clients/workspace.py`) are all safe to repeat: Calendar events have our own id (409 →
    update), Chat memberships 409 = already in, Sheets rows are matched by email / emp code and
    updated or appended (columns found by header text), Drive copies only if the name is not in the
    folder, Directory updates return the user id, kept as the joiner's Chat id.
@@ -273,7 +302,8 @@ joiners         id, name, emp_code, offer_accepted_on, doj, work_mode,
                 is_vts, is_fresher, is_senior (nullable), is_finance_hr,
                 manager_id, mentor_id, domain_owner_id, recruiter_id,
                 hr_buddy_id, work_buddy_id, laptop_type, seat, delivery_address,
-                birth_date, chat_user_id UNIQUE, pilot (bool), status
+                birth_date, chat_user_id UNIQUE, pilot (bool), status,
+                tracked_from (date, nullable: the day the agent took the joiner on)
 task_instances  id, joiner_id, task_code, catalog_version, applicable, due_on,
                 status, completed_at, completed_by, approval_status,
                 outcome, outcome_at, session_at, data JSONB (e.g. the report id)

@@ -56,6 +56,14 @@ class JoinerCreate(_Strict):
     recruiter_id: int | None = None
     hr_buddy_id: int | None = None
     work_buddy_id: int | None = None
+    tracked_from: date | None = Field(
+        default=None,
+        description=(
+            "The day the agent takes the joiner on; steps due before it are left to HR "
+            "(one list to Pratishtha, no reminders). The API and the sheet sync default "
+            "it to the day the joiner is added."
+        ),
+    )
 
 
 # Fields that may not be cleared with null (the database needs a value).
@@ -108,6 +116,8 @@ class JoinerUpdate(_Strict):
     recruiter_id: int | None = None
     hr_buddy_id: int | None = None
     work_buddy_id: int | None = None
+    # Move it earlier to let the agent do and chase older steps; null = the whole plan.
+    tracked_from: date | None = None
 
     @model_validator(mode="after")
     def _required_not_null(self) -> JoinerUpdate:

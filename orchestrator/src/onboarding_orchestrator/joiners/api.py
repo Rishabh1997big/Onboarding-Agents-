@@ -81,11 +81,14 @@ def create(
     planner: Planner = Depends(get_planner),
     viewer: Viewer = Depends(require_hr),
 ) -> dict[str, Any]:
+    day = today or service.today_ist()
+    if body.tracked_from is None:  # the agent starts the day the joiner is added
+        body = body.model_copy(update={"tracked_from": day})
     try:
         j = service.create_joiner(s, body, planner, viewer.actor)
     except (Conflict, Invalid) as e:
         raise _errors(e) from e
-    return _view(j, planner, today or service.today_ist(), with_tasks=False)
+    return _view(j, planner, day, with_tasks=False)
 
 
 @router.get("")

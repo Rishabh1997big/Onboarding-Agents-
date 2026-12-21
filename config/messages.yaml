@@ -147,6 +147,21 @@ templates:
       Please welcome {joiner}, who joins us today as {designation} in {department}!
       {first} will be working with {manager}. Say hello and help them settle in.
 
+  # Two or more joiners on the same day: one post for all of them (decided 2026-12-16).
+  ONB-013.group:
+    subject: "Welcome to our new joiners"
+    body: |
+      Please welcome our new joiners, who join us today!
+      {welcome_list}
+      Say hello and help them settle in.
+
+  # After the post is up, Pratishtha adds the photo (one group photo for a group).
+  ONB-025.notify:
+    subject: "Welcome post is up: please add the photo"
+    body: |
+      The welcome post for {joiners} is now in the BigStep Team Official group.
+      Please add the photo as a reply to that post (one group photo if there are several).
+
   ONB-014: {}  # a sheet row, no text
 
   ONB-015:

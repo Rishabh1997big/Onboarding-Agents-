@@ -316,9 +316,12 @@ class Action(_Strict):
     attendees: tuple[str, ...] = ()  # calendar; default: the task's `to`
     duration_minutes: int = Field(default=60, ge=5)
     default_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    # calendar: one group session for every joiner waiting for it (one request to the
-    # host, one time, one meeting with each joiner invited), not one per joiner
+    # One for the group, not one per joiner. calendar: one session for every joiner
+    # waiting for it (one request to the host, one time, one meeting). draft: one
+    # draft and approval for everyone joining the same day. chat_post: one post per
+    # approved draft (a group's draft is posted once).
     shared: bool = False
+    notify: tuple[str, ...] = ()  # chat_post: people told once it is up (add the photo)
     basis: Basis = Basis.PDF
     note: str | None = None
 
@@ -355,8 +358,12 @@ class Action(_Strict):
                 raise ValueError("only is_senior can be set from an approval")
         if self.default_time is not None and k != ActionKind.CALENDAR:
             raise ValueError("default_time only goes with calendar")
-        if self.shared and k != ActionKind.CALENDAR:
-            raise ValueError("shared only goes with calendar")
+        if self.shared and k not in (ActionKind.CALENDAR, ActionKind.DRAFT, ActionKind.CHAT_POST):
+            raise ValueError("shared only goes with calendar, draft or chat_post")
+        if self.notify and k != ActionKind.CHAT_POST:
+            raise ValueError("notify only goes with chat_post")
+        if set(self.notify) - PERSON_ROLES:
+            raise ValueError(f"unknown action notify: {sorted(set(self.notify) - PERSON_ROLES)}")
         return self
 
 
@@ -457,6 +464,11 @@ class Task(_Strict):
     def shared_session(self) -> Action | None:
         """Its calendar action, when that is one group session for many joiners."""
         return next((a for a in self.actions if a.kind == ActionKind.CALENDAR and a.shared), None)
+
+    @property
+    def grouped(self) -> bool:
+        """Done once for a group of joiners (a shared action): staff are reminded once."""
+        return any(a.shared for a in self.actions)
 
     @property
     def finishing_outcomes(self) -> tuple[str, ...]:

@@ -118,6 +118,24 @@ It owns **all decisions and all state**: catalog, engine, approvals, outbox, dis
 **A. New joiner:** HR adds the joiner on the dashboard, or the recruiter's row in the master sheet is picked up by `/jobs/sync-joiners`. The orchestrator
 creates the task instances and due dates and writes an audit event. Nothing is sent yet.
 
+*A joiner added late* (after some steps were already due: existing joiners at rollout, or a row
+added to the master sheet late). `joiners.tracked_from` is the day the agent took the joiner on.
+The API and the sheet sync set it to the day the joiner is added; HR can set an earlier day.
+A step due before it is HR's to settle (`before_agent` in `joiners/service.py`):
+- no ladder and no day-based follow-ups for it (flow B), and no agent action (flow H: state
+  `earlier`, "Left to HR" on the joiner page). Answer alerts and session reminders still go.
+- the steps that depend on it do not wait for it, and it is left out of group sessions and the
+  group welcome post.
+- Pratishtha gets **one** list of these steps that are still open (key
+  `j<id>|catch_up|<tracked_from>|<email>`), instead of one late reminder per step.
+- The joiner page shows an "Added late" card. Its "Let the agent do them too" button sets
+  `tracked_from` to null, and the agent then covers the whole plan, late reminders included.
+
+Found in the local shadow run on 2026-12-17: before this rule, 3 test joiners added late made
+225 messages in one sweep (83 to Pratishtha, 69 to Shweta), and a joiner a month into the job got
+the pre-joining reminders. With it: 47 messages (11 to Pratishtha, 2 to Shweta), and nothing old to
+the joiner.
+
 **B. Sweep (Cloud Scheduler → `/jobs/sweep`, `messaging/reminders.py`):** for each active joiner and
 each open, applicable task, work out what is due *now* from `escalation` in `config/rules.yaml` (RULE-02: owner on the
 due date, + Pratishtha at 1 working day late, Pratishtha + Shweta at 2+) and the task's `follow_up`
@@ -284,7 +302,8 @@ joiners         id, name, emp_code, offer_accepted_on, doj, work_mode,
                 is_vts, is_fresher, is_senior (nullable), is_finance_hr,
                 manager_id, mentor_id, domain_owner_id, recruiter_id,
                 hr_buddy_id, work_buddy_id, laptop_type, seat, delivery_address,
-                birth_date, chat_user_id UNIQUE, pilot (bool), status
+                birth_date, chat_user_id UNIQUE, pilot (bool), status,
+                tracked_from (date, nullable: the day the agent took the joiner on)
 task_instances  id, joiner_id, task_code, catalog_version, applicable, due_on,
                 status, completed_at, completed_by, approval_status,
                 outcome, outcome_at, session_at, data JSONB (e.g. the report id)

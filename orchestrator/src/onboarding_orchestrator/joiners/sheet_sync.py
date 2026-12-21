@@ -250,6 +250,7 @@ def sync(s: Session, rows: list[list[str]], planner: Planner, today: date) -> Sy
         if data.personal_email in active:
             result.already += 1
             continue
+        data = data.model_copy(update={"tracked_from": today})  # the agent starts today
         try:
             with s.begin_nested():
                 j = service.create_joiner(s, data, planner, ACTOR)

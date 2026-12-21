@@ -124,6 +124,9 @@ class Joiner(Base):
     # users/<id> once the joiner has a Workspace account; then they get Chat with buttons
     chat_user_id: Mapped[str | None] = mapped_column(Text, unique=True)
     pilot: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # The day the agent took the joiner on: by default the day they were added. Steps
+    # due before it are left to HR (one list, no reminders); NULL = the whole plan.
+    tracked_from: Mapped[date | None] = mapped_column(Date)
     status: Mapped[JoinerStatus] = mapped_column(
         _enum(JoinerStatus, "joiner_status"), server_default=JoinerStatus.ACTIVE.value
     )

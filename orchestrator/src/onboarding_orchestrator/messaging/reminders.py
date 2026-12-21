@@ -38,6 +38,11 @@ Rules:
   ``days_before_doj`` working days before joining, a pre-joining task's ``every_days``
   reminder comes twice as often (every 2 days -> daily; never less than daily),
   still counted from the first message. Off while the rule is disabled.
+- A joiner added late (``tracked_from``, joiners/service.py ``before_agent``): a step
+  due before the agent took them on gets no ladder and no day-based follow-up, so
+  nobody is told about weeks of "late" steps at once. Pratishtha gets one list of
+  those still open instead (``catch_up``), once per ``tracked_from``. Answers and
+  session reminders still go: they are about something that happens now.
 
 Safety net: a row still pending STALE_AFTER past its send time (its Cloud Task
 was lost) gets a fresh Cloud Task. Dispatching a row twice is harmless.
@@ -65,8 +70,9 @@ from ..catalog.schema import (
 from ..clients import TaskQueue
 from ..db import Audience, Joiner, JoinerStatus, Outbox, TaskInstance
 from ..engine import TaskStatus, WorkCalendar
-from ..joiners.service import Planner, audit
+from ..joiners.service import Planner, audit, before_agent
 from ..settings import Settings
+from ..ui import role_label
 from .actions import sweep_actions
 from .outbox import dispatch_path, due_pending, enqueue, schedule, task_name
 from .policy import IST
@@ -90,6 +96,7 @@ class TaskView:
     outcome: str | None = None
     outcome_at: datetime | None = None
     session_at: datetime | None = None
+    before_agent: bool = False  # due before the agent took the joiner on: HR's to settle
 
 
 @dataclass(frozen=True)
@@ -117,9 +124,10 @@ def reminders_due(
     is_open = view.status != TaskStatus.COMPLETED
     due = view.due_on
     out: list[Reminder] = []
+    chase = not view.before_agent  # a step from before the agent is in HR's list instead
 
     # RULE-02, the standard ladder
-    if is_open and due is not None and day_open:
+    if chase and is_open and due is not None and day_open:
         ladder = rules.escalation
         late = cal.working_days_between(due, today)
         if today == due and task.execution != Execution.AGENT_DOES_IT and not task.timing.time:
@@ -146,7 +154,8 @@ def reminders_due(
             ):
                 r = Reminder(kind, s.isoformat(), roles, f.severity, {"session_at": s})
         elif (
-            is_open
+            chase
+            and is_open
             and day_open
             and _day_matches(
                 _faster(f, task, today, doj, rules, cal), today, due, doj, cal, _lead(task)
@@ -259,13 +268,14 @@ def plan_reminders(
         q = q.where(Joiner.id == joiner_id)
     codes = {t.code: t for t in planner.catalog.active}
     for j in s.scalars(q):
+        _queue_catch_up(s, j, codes, today, now, settings, result)
         for inst in j.tasks:
             task = codes.get(inst.task_code)
             if task is None or not inst.applicable:
                 continue
             due = reminders_due(
                 task,
-                _view(inst),
+                _view(j, inst),
                 doj=j.doj,
                 now=now,
                 cal=planner.calendar,
@@ -317,11 +327,57 @@ def _queue(s, j: Joiner, inst: TaskInstance, task: Task, r: Reminder, today, now
                 res.queued.append(row.id)
 
 
+def catch_up_steps(j: Joiner, codes: dict[str, Task]) -> list[tuple[Task, TaskInstance]]:
+    """The joiner's open steps that were due before the agent took them on, by due date."""
+    rows = [
+        (codes[i.task_code], i)
+        for i in j.tasks
+        if i.task_code in codes
+        and i.applicable
+        and i.status != TaskStatus.COMPLETED
+        and before_agent(j, i)
+    ]
+    return sorted(rows, key=lambda r: (r[1].due_on, r[0].code))
+
+
+def _queue_catch_up(s, j: Joiner, codes, today: date, now: datetime, settings, res) -> None:
+    """One list to Pratishtha of the steps the agent will not do or chase (added late)."""
+    steps = catch_up_steps(j, codes)
+    if not steps:
+        return
+    to = recipients(s, j, "pratishtha", today, settings)
+    if not to:
+        res.unresolved.append(f"j{j.id} catch_up pratishtha")
+        return
+    subject, body = catch_up_text(j, steps, settings.dashboard_url)
+    for rc in to:
+        row = enqueue(
+            s,
+            key=f"j{j.id}|catch_up|{j.tracked_from.isoformat()}|{rc.address.lower()}",
+            channel=rc.channel,
+            audience=rc.audience,
+            recipient=rc.address,
+            payload={
+                "subject": subject,
+                "body": body,
+                "kind": "catch_up",
+                "severity": Severity.NORMAL.value,
+                "role": "pratishtha",
+                "tasks": [t.code for t, _ in steps],
+            },
+            send_after=now,
+            actor=ACTOR,
+            joiner_id=j.id,
+        )
+        if row is not None:
+            res.queued.append(row.id)
+
+
 def _group_names(s: Session, task: Task, r: Reminder) -> list[str]:
     """Who a staff reminder about a group session is for: everyone in that session,
-    or everyone whose step is open and due on the same day."""
+    or everyone whose step is open and due on the same day (and the agent's to chase)."""
     q = (
-        select(Joiner.name)
+        select(Joiner)
         .join(TaskInstance, TaskInstance.joiner_id == Joiner.id)
         .where(
             TaskInstance.task_code == task.code,
@@ -336,8 +392,9 @@ def _group_names(s: Session, task: Task, r: Reminder) -> list[str]:
         q = q.where(
             TaskInstance.due_on == r.detail.get("due_on"),
             TaskInstance.status != TaskStatus.COMPLETED,
+            (Joiner.tracked_from.is_(None)) | (TaskInstance.due_on >= Joiner.tracked_from),
         )
-    return list(s.scalars(q))
+    return [jj.name for jj in s.scalars(q)]
 
 
 def schedule_queued(s: Session, queue: TaskQueue, ids: Iterable[int]) -> None:
@@ -387,8 +444,15 @@ def reschedule_stale(s: Session, queue: TaskQueue, now: datetime) -> list[int]:
     return done
 
 
-def _view(inst: TaskInstance) -> TaskView:
-    return TaskView(inst.due_on, inst.status, inst.outcome, inst.outcome_at, inst.session_at)
+def _view(j: Joiner, inst: TaskInstance) -> TaskView:
+    return TaskView(
+        inst.due_on,
+        inst.status,
+        inst.outcome,
+        inst.outcome_at,
+        inst.session_at,
+        before_agent(j, inst),
+    )
 
 
 # ---- wording (the ADK agent will write the real text later) --------------------
@@ -420,6 +484,27 @@ def message_text(
         body = f"'{task.name}'{whose} is still open." + (
             f" It was due on {due:%d %b %Y}." if due and due < _ref_date(r) else ""
         )
+    return subject, body
+
+
+def catch_up_text(
+    j: Joiner, steps: list[tuple[Task, TaskInstance]], dashboard_url: str = ""
+) -> tuple[str, str]:
+    n = len(steps)
+    lines = [
+        f"- {t.code} {t.name} ({role_label(t.owner)}, due {i.due_on:%d %b %Y})" for t, i in steps
+    ]
+    link = f"{dashboard_url.rstrip('/')}/joiners/{j.id}" if dashboard_url else "the dashboard"
+    subject = f"{j.name}: {n} step{'s' if n != 1 else ''} from before the agent started"
+    body = (
+        f"{j.name} (joining {j.doj:%d %b %Y}) was added on {j.tracked_from:%d %b %Y}. "
+        f"{n} step{'s were' if n != 1 else ' was'} due before that and "
+        f"{'are' if n != 1 else 'is'} still open:\n\n"
+        + "\n".join(lines)
+        + "\n\nThe agent will not do or chase these, and the steps after them do not "
+        f"wait for them. Please mark each one done in {link} once it is settled. If the "
+        "agent should do and chase them after all, press 'Let the agent do them too' there."
+    )
     return subject, body
 
 

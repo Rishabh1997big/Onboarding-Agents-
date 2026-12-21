@@ -28,6 +28,7 @@ from .joiners.api import get_planner
 from .joiners.service import NotFound, Planner
 from .messaging.actions import status_of
 from .messaging.dispatcher import get_now
+from .messaging.reminders import catch_up_steps
 from .people.roles import JOINER_PEOPLE
 from .preview import HEALTH_LABEL
 from .security.dashboard import Viewer, get_viewer
@@ -58,6 +59,7 @@ AGENT_STATE = [
     ("scheduled", "Scheduled", "blue"),
     ("ran", "Sent", "green"),
     ("done", "Done", "green"),
+    ("earlier", "Left to HR", "grey"),
 ]
 PEOPLE_LABEL = {
     "manager_id": "Manager",
@@ -340,6 +342,10 @@ def joiner_page(
         ("Department", j.department),
         ("Joining", f"{j.doj:%a}, {j.doj.day} {j.doj:%b %Y}"),
         ("Offer accepted", f"{j.offer_accepted_on.day} {j.offer_accepted_on:%b %Y}"),
+        (
+            "Agent started",
+            f"{j.tracked_from.day} {j.tracked_from:%b %Y}" if j.tracked_from else "Whole plan",
+        ),
         ("Work mode", j.work_mode.value.upper()),
         ("Personal email", j.personal_email),
         ("Work email", j.work_email),
@@ -371,6 +377,7 @@ def joiner_page(
         + "</div>"
     )
     bgc = _background_check(api, insts.get(service.BACKGROUND_CHECK), hr)
+    earlier = _earlier(api, j, planner, hr)
     drafts = _pending(s, joiner_id=j.id)
     waiting = (
         f'<div class="card">{badge(f"{len(drafts)} draft(s) waiting for approval", "amber", True)}'
@@ -395,7 +402,7 @@ def joiner_page(
         )
     body = (
         f"{details}{rule('Status')}{cards}"
-        f'<div class="stack" style="margin-top:20px">{bgc}{waiting}</div>'
+        f'<div class="stack" style="margin-top:20px">{earlier}{bgc}{waiting}</div>'
         f'<div class="head-row" style="margin-top:34px"><div class="grow">'
         f'<div class="rule label" style="margin:0">Tasks</div></div>{toggle}</div>'
         f'<div style="margin-top:16px">{table}</div>'
@@ -408,6 +415,40 @@ def joiner_page(
         subtitle=f"{badge(label, tone)} as of {today.day} {today:%b %Y}",
         actions=acts,
         band=True,
+    )
+
+
+def _earlier(api: str, j: Joiner, planner: Planner, hr: bool) -> str:
+    """A joiner added late: the open steps from before the agent took them on."""
+    steps = catch_up_steps(j, {t.code: t for t in planner.catalog.active})
+    if not steps:
+        return ""
+    n = len(steps)
+    text = (
+        f"{n} step{'s were' if n != 1 else ' was'} due before the agent started on "
+        f"{j.tracked_from.day} {j.tracked_from:%b %Y}. The agent does not do or chase "
+        f"{'them' if n != 1 else 'it'}: mark each one done below once it is settled."
+    )
+    button = (
+        " "
+        + _button(
+            "Let the agent do them too",
+            api,
+            method="PATCH",
+            body={"tracked_from": None},
+            tone="ghost",
+            confirm=(
+                f"The agent will do and chase all {n} older step(s) for {j.name}, "
+                "and send the late reminders for them. Go ahead?"
+            ),
+            done="The agent now covers the whole plan",
+        )
+        if hr
+        else ""
+    )
+    return (
+        f'<div class="card">{badge("Added late", "amber", True)} '
+        f"<span>{e(text)}</span>{button}</div>"
     )
 
 
@@ -428,6 +469,8 @@ def _agent_cell(states: list[dict]) -> str:
             note = _when(st["at"])
         elif state in ("waiting", "missed") and st["reasons"]:
             note = st["reasons"][0]
+        elif state == "earlier":
+            note = "Due before the agent started"
         extra = f'<br><span class="m">{e(note)}</span>' if note else ""
         return f"{badge(label, tone)}{extra}"
     return '<span class="m">-</span>'

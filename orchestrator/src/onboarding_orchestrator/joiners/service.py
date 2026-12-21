@@ -82,6 +82,12 @@ def profile_of(j: Joiner) -> JoinerProfile:
     )
 
 
+def before_agent(j: Joiner, inst: TaskInstance) -> bool:
+    """The step was due before the agent took the joiner on (a joiner added late):
+    HR's to settle, so the agent neither runs it, chases it nor waits for it."""
+    return j.tracked_from is not None and inst.due_on is not None and inst.due_on < j.tracked_from
+
+
 def get_joiner(s: Session, joiner_id: int) -> Joiner:
     j = s.get(Joiner, joiner_id, options=[selectinload(Joiner.tasks)])
     if j is None:

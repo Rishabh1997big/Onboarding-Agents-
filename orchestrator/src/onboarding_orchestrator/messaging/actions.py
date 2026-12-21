@@ -11,6 +11,9 @@ For every open, applicable task with actions, each action is evaluated:
 - due         ready: the sweep (or Cloud Tasks, for timed steps) runs it now
 - missed      a timed step (10:00 welcome ...) more than LATE_LIMIT late: not sent
 - skipped     not needed: its skip_if_done task is done
+- earlier     due before the agent took the joiner on (a joiner added late,
+              ``tracked_from``): left to HR, never run. Tasks that depend on it do not
+              wait for it, and it is not in anyone's group session or welcome post.
 
 Running an action writes outbox rows (messages and Google writes alike), so every
 send is once-only, shadow-mode aware and retried by the dispatcher. A draft becomes
@@ -57,7 +60,7 @@ from ..db import (
     TaskInstance,
 )
 from ..engine import TaskStatus, WorkMode
-from ..joiners.service import Planner, audit
+from ..joiners.service import Planner, audit, before_agent
 from ..settings import Settings
 from .outbox import enqueue
 from .policy import IST
@@ -123,7 +126,7 @@ class ActionState:
     code: str
     index: int
     kind: str
-    state: str  # done | ran | scheduled | waiting | due | missed
+    state: str  # done | ran | scheduled | waiting | due | missed | skipped | earlier
     at: datetime | None = None
     reasons: list[str] = field(default_factory=list)
     phase: str = "run"
@@ -165,12 +168,11 @@ def evaluate(env: Env, j: Joiner, inst: TaskInstance, task: Task) -> list[Action
         return []
     if inst.status == TaskStatus.COMPLETED:
         return [ActionState(task.code, i, a.kind.value, "done") for i, a in enumerate(task.actions)]
-    tasks = {t.task_code: t for t in j.tasks}
-    deps = [
-        d
-        for d in task.depends_on
-        if d in tasks and tasks[d].applicable and tasks[d].status != TaskStatus.COMPLETED
-    ]
+    if before_agent(j, inst):
+        return [
+            ActionState(task.code, i, a.kind.value, "earlier") for i, a in enumerate(task.actions)
+        ]
+    deps = open_deps(j, task.depends_on)
     out = []
     draft_open = False
     for i, a in enumerate(task.actions):
@@ -179,6 +181,20 @@ def evaluate(env: Env, j: Joiner, inst: TaskInstance, task: Task) -> list[Action
         if a.kind == ActionKind.DRAFT and _approved(env.s, inst) is None:
             draft_open = True
     return out
+
+
+def open_deps(j: Joiner, codes) -> list[str]:
+    """The tasks among `codes` the joiner still has to finish first. One due before the
+    agent took the joiner on is HR's to settle and holds nothing up."""
+    tasks = {t.task_code: t for t in j.tasks}
+    return [
+        d
+        for d in codes
+        if d in tasks
+        and tasks[d].applicable
+        and tasks[d].status != TaskStatus.COMPLETED
+        and not before_agent(j, tasks[d])
+    ]
 
 
 def _evaluate_one(env: Env, j, inst, task: Task, i: int, a: Action, deps, draft_open):
@@ -240,7 +256,8 @@ def _session_start(env: Env, j, inst, task: Task, a: Action) -> datetime | None:
 
 
 def _group_rows(env: Env, code: str) -> list[tuple[TaskInstance, Joiner]]:
-    """Every active joiner's applicable instance of the task, in joining order."""
+    """Every active joiner's applicable instance of the task, in joining order (not
+    those due before the agent took the joiner on: HR settles them)."""
     q = (
         select(TaskInstance, Joiner)
         .join(Joiner, TaskInstance.joiner_id == Joiner.id)
@@ -251,7 +268,7 @@ def _group_rows(env: Env, code: str) -> list[tuple[TaskInstance, Joiner]]:
         )
         .order_by(Joiner.doj, Joiner.name, Joiner.id)
     )
-    return [(i, jj) for i, jj in env.s.execute(q)]
+    return [(i, jj) for i, jj in env.s.execute(q) if not before_agent(jj, i)]
 
 
 def _time_come(env: Env, task: Task, a: Action, inst: TaskInstance, jj: Joiner) -> bool:
@@ -639,21 +656,13 @@ def _same_day(env: Env, task: Task, a: Action, i: int, j: Joiner, inst: TaskInst
     for x_inst, x in _group_rows(env, task.code):
         if x.doj != j.doj:
             continue
-        if x.id != j.id:
-            open_deps = [
-                t
-                for t in x.tasks
-                if t.task_code in task.depends_on
-                and t.applicable
-                and t.status != TaskStatus.COMPLETED
-            ]
-            if (
-                x_inst.status in (TaskStatus.COMPLETED, TaskStatus.WAITING_FOR_APPROVAL)
-                or f"act|j{x.id}|{task.code}|{i}|run" in claimed
-                or open_deps
-                or not _time_come(env, task, a, x_inst, x)
-            ):
-                continue
+        if x.id != j.id and (
+            x_inst.status in (TaskStatus.COMPLETED, TaskStatus.WAITING_FOR_APPROVAL)
+            or f"act|j{x.id}|{task.code}|{i}|run" in claimed
+            or open_deps(x, task.depends_on)
+            or not _time_come(env, task, a, x_inst, x)
+        ):
+            continue
         line = welcome_line(context(env.s, x, task, x_inst, env.settings, env.messages))
         if line is None and x.id != j.id:
             continue
